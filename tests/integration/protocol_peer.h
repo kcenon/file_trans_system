@@ -6,6 +6,7 @@
 #include <kcenon/file_transfer/core/checksum.h>
 #include <condition_variable>
 #include <deque>
+#include <future>
 
 namespace kcenon::file_transfer::test {
 using namespace std::chrono_literals;

@@ -12,7 +12,7 @@ TEST_F(ErrorScenarioTest, ConnectionFailureWhenServerNotRunning) {
 TEST_F(ErrorScenarioTest, ConnectionTimeoutWithShortTimeout) {
     // A closed loopback port provides deterministic refusal without depending on
     // an external network route. Scripted timeout policy has separate coverage.
-    auto port = get_available_port();
+    auto port = ServerFixture::get_available_port();
     auto client = file_transfer_client::builder().with_connect_timeout(20ms).build(); ASSERT_TRUE(client);
     auto start = std::chrono::steady_clock::now();
     EXPECT_FALSE(client.value().connect({"127.0.0.1", port}));

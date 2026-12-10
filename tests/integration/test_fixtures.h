@@ -7,6 +7,7 @@
 #define KCENON_FILE_TRANSFER_TEST_FIXTURES_H
 
 #include <gtest/gtest.h>
+#include <future>
 #include <kcenon/network/facade/tcp_facade.h>
 #include <kcenon/file_transfer/core/checksum.h>
 
