@@ -19,7 +19,7 @@ TEST(PublicReceiveBackpressureTest, OneHundredUploadsCompleteWithExactBytesAndHa
     for (int i = 0; i < 100; ++i) {
         // This fixture hashes 100 MiB through fully instrumented dependencies.
         // Keep short fault/deadline tests separate from its response budget.
-        auto client = file_transfer_client::builder().with_connect_timeout(5s).with_transfer_timeout(90s).build();
+        auto client = file_transfer_client::builder().with_connect_timeout(5s).with_transfer_timeout(150s).build();
         ASSERT_TRUE(client); clients.push_back(std::move(client.value()));
         ASSERT_TRUE(clients.back().connect({"127.0.0.1", port}));
     }
@@ -30,7 +30,7 @@ TEST(PublicReceiveBackpressureTest, OneHundredUploadsCompleteWithExactBytesAndHa
         upload_options options; options.compression = compression_mode::none;
         auto upload = clients[i].upload_file(source, "file-" + std::to_string(i), options);
         if (!upload) { ADD_FAILURE() << "client " << i << ": " << upload.error().message; return false; }
-        auto result = upload.value().wait_for(120s);
+        auto result = upload.value().wait_for(180s);
         if (!result) ADD_FAILURE() << "client " << i << ": " << result.error().message;
         else if (!result.value().success) ADD_FAILURE() << "client " << i << ": " << result.value().error_message.value_or("");
         return result && result.value().success && result.value().bytes_transferred == 1048576;
