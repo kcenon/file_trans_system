@@ -80,12 +80,15 @@ TEST(CloudHttpLoopbackTest, AllVerbsPreserveWireBodiesHeadersAndStatus) {
 }
 
 TEST(CloudHttpLoopbackTest, ConnectionFailuresPropagateForEveryVerbAndRetriesAreBounded) {
-    asio::io_context io;
-    // Reserve a port without listening, so another process cannot take the failed endpoint.
-    asio::ip::tcp::acceptor reserved(io);
-    reserved.open(asio::ip::tcp::v4());
-    reserved.bind({asio::ip::address_v4::loopback(), 0});
-    const auto url = "http://127.0.0.1:" + std::to_string(reserved.local_endpoint().port()) + "/object";
+    kcenon::network::facade::tcp_server_config probe_cfg{};
+    probe_cfg.bind_address = "127.0.0.1";
+    probe_cfg.port = 0;
+    auto probe = kcenon::network::facade::tcp_facade::create_server(probe_cfg);
+    ASSERT_TRUE(probe.is_ok());
+    ASSERT_TRUE(probe.value()->start(0).is_ok());
+    const auto closed_port = probe.value()->bound_port();
+    (void)probe.value()->stop();
+    const auto url = "http://127.0.0.1:" + std::to_string(closed_port) + "/object";
     cloud_http_client client(std::chrono::milliseconds(200));
     EXPECT_FALSE(client.get(url, {}, {}));
     EXPECT_FALSE(client.post(url, std::string("data"), {}));

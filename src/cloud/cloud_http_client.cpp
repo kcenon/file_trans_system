@@ -137,12 +137,28 @@ auto cloud_http_client::get(
 #if KCENON_WITH_NETWORK_SYSTEM
     std::string full_url = url;
     if (!query.empty()) {
+        auto url_encode = [](const std::string& s) {
+            static constexpr char kHex[] = "0123456789ABCDEF";
+            std::string out;
+            out.reserve(s.size());
+            for (unsigned char c : s) {
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+                    out.push_back(static_cast<char>(c));
+                } else {
+                    out.push_back('%');
+                    out.push_back(kHex[c >> 4]);
+                    out.push_back(kHex[c & 0x0F]);
+                }
+            }
+            return out;
+        };
         full_url += (full_url.find('?') == std::string::npos) ? "?" : "&";
         bool first = true;
         for (const auto& [k, v] : query) {
             if (!first) full_url += "&";
             first = false;
-            full_url += k + "=" + v;
+            full_url += url_encode(k) + "=" + url_encode(v);
         }
     }
     return impl_->execute("GET", full_url, {}, headers);
