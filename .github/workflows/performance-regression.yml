@@ -58,16 +58,19 @@ jobs:
             lat = s.get("transfer_latency_seconds") or {}
             tput = s.get("aggregate_payload_MB_per_second") or {}
             rss = s.get("server_peak_rss_bytes") or {}
-            if "median" in lat:
+            lat_v = lat.get("median", lat.get("p50", lat.get("mean")))
+            tput_v = tput.get("median", tput.get("p50", tput.get("mean")))
+            rss_v = rss.get("median", rss.get("p50", rss.get("max")))
+            if lat_v is not None:
                 entry = {
                     "name": name,
-                    "real_time": float(lat["median"]) * 1000.0,
+                    "real_time": float(lat_v) * 1000.0,
                     "time_unit": "ms",
                 }
-                if "median" in tput:
-                    entry["bytes_per_second"] = float(tput["median"]) * 1024.0 * 1024.0
-                if "median" in rss:
-                    entry["peak_rss_bytes"] = float(rss["median"])
+                if tput_v is not None:
+                    entry["bytes_per_second"] = float(tput_v) * 1024.0 * 1024.0
+                if rss_v is not None:
+                    entry["peak_rss_bytes"] = float(rss_v)
                 benches.append(entry)
         open(dst, "w", encoding="utf-8").write(json.dumps({"benchmarks": benches}, indent=2) + "\n")
         PY
