@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the public API measurement harness with Release dependencies."""
 import argparse
+import os
 from pathlib import Path
 import subprocess
 
@@ -16,12 +17,16 @@ flags = ["-DCMAKE_BUILD_TYPE=Release", "-DFILE_TRANS_BUILD_TRANSFER_BENCHMARKS=O
 for name, variable, library in (
     ("thread_system", "THREAD_SYSTEM_LIBRARY", "lib/libThreadSystem.a"),
     ("logger_system", "LOGGER_SYSTEM_LIBRARY", "lib/libLoggerSystem.a"),
-    ("network_system", "NETWORK_SYSTEM_LIBRARY", "libNetworkSystem.a"),
 ):
     path = repo.parent / name / args.dependency_build / library
     if not path.exists():
         raise SystemExit(f"Missing {path}; run bootstrap_dependencies.py --build-directory {args.dependency_build} --build-type Release")
     flags.append("-D" + variable + "=" + str(path))
-flags.append("-DASIO_INCLUDE_DIR=" + str(repo.parent / "network_system" / args.dependency_build / "_deps/network_system_asio-src/asio/include"))
+network_prefix = repo.parent / "network_system" / args.dependency_build / "install"
+if not network_prefix.exists():
+    raise SystemExit(f"Missing {network_prefix}; run bootstrap_dependencies.py --build-directory {args.dependency_build} --build-type Release")
+existing_prefix = os.getenv("CMAKE_PREFIX_PATH", "")
+prefix_val = f"{network_prefix};{existing_prefix}" if existing_prefix else str(network_prefix)
+flags.append("-DCMAKE_PREFIX_PATH=" + prefix_val)
 subprocess.run(["cmake", "-S", str(repo), "-B", str(args.build), "-G", "Ninja", *flags], check=True)
 subprocess.run(["cmake", "--build", str(args.build), "--target", "file_trans_api_benchmark", "--parallel", "6"], check=True)

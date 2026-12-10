@@ -51,19 +51,33 @@ def main():
     definitions = {
         "thread_system": ["-DBUILD_TESTING=OFF", "-DTHREAD_BUILD_INTEGRATION_TESTS=OFF", "-DBUILD_DOCUMENTATION=OFF", "-DBUILD_WITH_LOGGER_SYSTEM=OFF"],
         "logger_system": ["-DBUILD_TESTS=OFF", "-DBUILD_SAMPLES=OFF", "-DLOGGER_BUILD_INTEGRATION_TESTS=OFF", "-DNO_VCPKG=ON"],
-        "network_system": ["-DBUILD_TESTS=OFF", "-DBUILD_SAMPLES=OFF", "-DNETWORK_BUILD_INTEGRATION_TESTS=OFF", "-DBUILD_MESSAGING_BRIDGE=OFF", "-DBUILD_WITH_CONTAINER_SYSTEM=OFF", "-DBUILD_WITH_LOGGER_SYSTEM=OFF"],
+        "network_system": ["-DKCENON_NETWORK_ENABLE_TLS=OFF", "-DKCENON_NETWORK_STRICT_DEPS=OFF", "-DKCENON_NETWORK_BUILD_TESTS=OFF", "-DKCENON_NETWORK_BUILD_EXAMPLES=OFF", "-DKCENON_NETWORK_BUILD_BENCHMARKS=OFF"],
     }
     for name, flags in definitions.items():
         source = workspace / name
         extra = []
+        cxx_flags = []
+        c_flags = []
         if args.sanitizer:
             instrumentation = f"-fsanitize={args.sanitizer} -fno-omit-frame-pointer -g"
-            extra = ["-DCMAKE_CXX_FLAGS=" + instrumentation, "-DCMAKE_C_FLAGS=" + instrumentation]
-        if name != "thread_system":
+            cxx_flags.append(instrumentation)
+            c_flags.append(instrumentation)
+        if name == "network_system":
+            # Ensure network_system compiles with the same common_system Result<T> ABI as file_trans_system.
+            cxx_flags.append(f"-I{workspace / 'common_system' / 'include'}")
+        if cxx_flags:
+            extra.append("-DCMAKE_CXX_FLAGS=" + " ".join(cxx_flags))
+        if c_flags:
+            extra.append("-DCMAKE_C_FLAGS=" + " ".join(c_flags))
+        if name != "thread_system" and name != "network_system":
             extra.append("-DTHREAD_SYSTEM_LIBRARY=" + str(workspace / "thread_system" / args.build_directory / "lib/libThreadSystem.a"))
         run(["cmake", "-S", source, "-B", source / args.build_directory, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + args.build_type, *flags, *extra])
-        target = {"thread_system": "ThreadSystem", "logger_system": "LoggerSystem", "network_system": "NetworkSystem"}[name]
-        run(["cmake", "--build", source / args.build_directory, "--target", target, "--parallel", args.jobs])
+        if name == "network_system":
+            run(["cmake", "--build", source / args.build_directory, "--parallel", args.jobs])
+            run(["cmake", "--install", source / args.build_directory, "--prefix", source / args.build_directory / "install"])
+        else:
+            target = {"thread_system": "ThreadSystem", "logger_system": "LoggerSystem"}[name]
+            run(["cmake", "--build", source / args.build_directory, "--target", target, "--parallel", args.jobs])
     print("Dependencies built. Configure the project using their include and library paths.")
     print("When they are siblings of this checkout, FileTransDependencies.cmake finds them automatically.")
 

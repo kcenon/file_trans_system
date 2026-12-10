@@ -7,73 +7,6 @@
 
 include(FetchContent)
 
-##################################################
-# Find ASIO (required for network_system headers)
-##################################################
-function(find_asio_library)
-    message(STATUS "Looking for ASIO library...")
-
-    # Try CMake config package first (vcpkg provides asioConfig.cmake)
-    find_package(asio QUIET CONFIG)
-    if(TARGET asio::asio)
-        message(STATUS "Found ASIO via CMake package (target: asio::asio)")
-        set(ASIO_FOUND TRUE PARENT_SCOPE)
-        set(ASIO_TARGET asio::asio PARENT_SCOPE)
-        return()
-    endif()
-
-    # Standard header search (respects CMAKE_PREFIX_PATH set by vcpkg)
-    find_path(ASIO_INCLUDE_DIR
-        NAMES asio.hpp
-        DOC "Path to standalone ASIO headers"
-    )
-
-    # Fallback: explicit common locations
-    if(NOT ASIO_INCLUDE_DIR)
-        find_path(ASIO_INCLUDE_DIR
-            NAMES asio.hpp
-            PATHS
-                /opt/homebrew/include
-                /usr/local/include
-                /usr/include
-            NO_DEFAULT_PATH
-            DOC "Path to standalone ASIO headers in common locations"
-        )
-    endif()
-
-    if(ASIO_INCLUDE_DIR)
-        message(STATUS "Found standalone ASIO at: ${ASIO_INCLUDE_DIR}")
-        set(ASIO_INCLUDE_DIR ${ASIO_INCLUDE_DIR} PARENT_SCOPE)
-        set(ASIO_FOUND TRUE PARENT_SCOPE)
-        return()
-    endif()
-
-    # Fetch standalone ASIO as a last resort
-    message(STATUS "Standalone ASIO not found locally - fetching asio-1-36-0 from upstream...")
-
-    FetchContent_Declare(file_trans_asio
-        GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
-        GIT_TAG asio-1-36-0
-    )
-
-    FetchContent_GetProperties(file_trans_asio)
-    if(NOT file_trans_asio_POPULATED)
-        FetchContent_Populate(file_trans_asio)
-    endif()
-
-    set(_asio_include_dir "${file_trans_asio_SOURCE_DIR}/asio/include")
-
-    if(EXISTS "${_asio_include_dir}/asio.hpp")
-        message(STATUS "Fetched standalone ASIO headers at: ${_asio_include_dir}")
-        set(ASIO_INCLUDE_DIR ${_asio_include_dir} PARENT_SCOPE)
-        set(ASIO_FOUND TRUE PARENT_SCOPE)
-        set(ASIO_FETCHED TRUE PARENT_SCOPE)
-        return()
-    endif()
-
-    message(FATAL_ERROR "Failed to find or fetch standalone ASIO - cannot build without ASIO")
-endfunction()
-
 function(find_file_trans_dependencies)
     ##################################################
     # Find ecosystem dependencies
@@ -150,8 +83,13 @@ function(find_file_trans_dependencies)
     endif()
 
     # network_system (TCP/TLS transport layer) - MANDATORY DEPENDENCY
-    # network_system is required for file_trans_system to function.
-    # The BUILD_WITH_NETWORK_SYSTEM option is always ON and cannot be disabled.
+    # Prefer installed CMake package (network_system v1.0.0 kcenon::network_all)
+    find_package(network_system CONFIG QUIET)
+    if(TARGET kcenon::network_all)
+        message(STATUS "Found network_system via CMake package (kcenon::network_all)")
+        set(NETWORK_SYSTEM_TARGET kcenon::network_all PARENT_SCOPE)
+        set(NETWORK_SYSTEM_FOUND TRUE PARENT_SCOPE)
+    else()
     if(NOT NETWORK_SYSTEM_INCLUDE_DIR)
         set(_network_paths
             "${CMAKE_CURRENT_SOURCE_DIR}/../network_system/include"
@@ -179,7 +117,7 @@ function(find_file_trans_dependencies)
         )
 
         find_library(NETWORK_SYSTEM_LIBRARY
-            NAMES NetworkSystem network_system
+            NAMES kcenon_network_all NetworkSystem network_system
             PATHS ${_network_lib_paths}
             NO_DEFAULT_PATH
         )
@@ -194,18 +132,13 @@ function(find_file_trans_dependencies)
                 message(FATAL_ERROR "network_system library not found - network_system is a mandatory dependency")
             endif()
         endif()
-
-        # ASIO is required when using network_system (network_system headers include asio.hpp)
-        find_asio_library()
-        set(ASIO_FOUND ${ASIO_FOUND} PARENT_SCOPE)
-        set(ASIO_INCLUDE_DIR ${ASIO_INCLUDE_DIR} PARENT_SCOPE)
-        set(ASIO_TARGET ${ASIO_TARGET} PARENT_SCOPE)
     else()
         if(FILE_TRANS_ALLOW_MISSING_DEPS)
             message(WARNING "network_system not found - CI mode enabled, continuing anyway")
         else()
             message(FATAL_ERROR "network_system not found - network_system is a mandatory dependency for file_trans_system")
         endif()
+    endif()
     endif()
 
     # container_system (bounded_queue for backpressure)

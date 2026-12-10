@@ -3,6 +3,7 @@
 #include <kcenon/file_transfer/client/detail/reconnect_sequence.h>
 #include <kcenon/file_transfer/server/file_transfer_server.h>
 #include <fstream>
+#include <future>
 namespace kcenon::file_transfer::test {
 TEST(ReconnectSequenceTest, VirtualClockChecksAttemptLimitBackoffCapAndConnectionDeadline) {
     reconnect_policy policy; policy.initial_delay=10ms; policy.max_delay=35ms; policy.max_attempts=5; policy.backoff_multiplier=2;

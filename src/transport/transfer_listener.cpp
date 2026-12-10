@@ -13,15 +13,15 @@ template<class T> auto converted(T r) -> result<void> {
     return {};
 }
 class tcp_connection final : public accepted_transport {
-    std::shared_ptr<network::session::messaging_session> session_;
+    std::shared_ptr<network::interfaces::i_session> session_;
     std::function<void()> cleanup_;
 public:
-    tcp_connection(std::shared_ptr<network::session::messaging_session> session, std::function<void()> cleanup)
+    tcp_connection(std::shared_ptr<network::interfaces::i_session> session, std::function<void()> cleanup)
         : session_(std::move(session)), cleanup_(std::move(cleanup)) {}
     auto send(std::vector<uint8_t> bytes) -> result<void> override { return converted(session_->send(std::move(bytes))); }
     void close() override { session_->close(); }
     void on_receive(std::function<void(const std::vector<uint8_t>&)> cb) override { session_->set_receive_callback(std::move(cb)); }
-    void on_disconnect(std::function<void()> cb) override { session_->set_disconnection_callback([cb=std::move(cb), cleanup=cleanup_](const auto&) { cb(); cleanup(); }); }
+    void on_disconnect(std::function<void()> cb) override { session_->set_disconnection_callback([cb=std::move(cb), cleanup=cleanup_](const std::string&) { cb(); cleanup(); }); }
 };
 class tcp_listener final : public transfer_listener {
     std::shared_ptr<network::core::messaging_server> server_ = std::make_shared<network::core::messaging_server>("fts-tcp");

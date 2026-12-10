@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 #include <kcenon/file_transfer/cloud/s3_storage.h>
-#include <asio.hpp>
+#include <kcenon/network/facade/tcp_facade.h>
 
 namespace kcenon::file_transfer {
 namespace {
@@ -34,8 +34,14 @@ TEST(S3FailureTest, DefaultAwsEndpointUsesSignedTransport) {
 }
 
 TEST(S3FailureTest, UnreachableEndpointNeverConnectsOrCountsUploadedBytes) {
-    asio::io_context io; asio::ip::tcp::acceptor probe(io, {asio::ip::tcp::v4(), 0});
-    auto port = probe.local_endpoint().port(); probe.close();
+    kcenon::network::facade::tcp_server_config probe_cfg{};
+    probe_cfg.bind_address = "127.0.0.1";
+    probe_cfg.port = 0;
+    auto probe = kcenon::network::facade::tcp_facade::create_server(probe_cfg);
+    ASSERT_TRUE(probe.is_ok());
+    ASSERT_TRUE(probe.value()->start(0).is_ok());
+    auto port = probe.value()->bound_port();
+    (void)probe.value()->stop();
     auto config = test_config(); config.endpoint = "http://127.0.0.1:" + std::to_string(port); config.use_path_style = true;
     config.retry.max_attempts = 1;
     auto storage = s3_storage::create(config, credentials());

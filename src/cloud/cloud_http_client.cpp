@@ -9,11 +9,13 @@
 
 #include <random>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "kcenon/file_transfer/config/feature_flags.h"
 
 #if KCENON_WITH_NETWORK_SYSTEM
-#include <kcenon/network/core/http_client.h>
+#include <kcenon/network/facade/http_facade.h>
 #endif
 
 namespace kcenon::file_transfer {
@@ -23,29 +25,89 @@ namespace kcenon::file_transfer {
 // ============================================================================
 
 struct cloud_http_client::impl {
-#if KCENON_WITH_NETWORK_SYSTEM
-    std::shared_ptr<kcenon::network::core::http_client> client;
-#endif
+    std::chrono::milliseconds timeout{30000};
     bool available = false;
 
-    explicit impl(std::chrono::milliseconds timeout) {
+    explicit impl(std::chrono::milliseconds t) : timeout(t) {
 #if KCENON_WITH_NETWORK_SYSTEM
-        client = std::make_shared<kcenon::network::core::http_client>(timeout);
         available = true;
 #else
-        (void)timeout;
         available = false;
 #endif
     }
 
 #if KCENON_WITH_NETWORK_SYSTEM
     static auto convert_response(
-        const kcenon::network::internal::http_response& resp) -> http_response_base {
+        const kcenon::network::http::http_response& resp) -> http_response_base {
         http_response_base result;
         result.status_code = resp.status_code;
-        result.headers = resp.headers;
-        result.body = std::vector<uint8_t>(resp.body.begin(), resp.body.end());
+        for (const auto& [k, v] : resp.headers) {
+            result.headers[k] = v;
+        }
+        result.body = resp.body;
         return result;
+    }
+
+    auto execute(
+        const std::string& method,
+        const std::string& url,
+        const std::vector<uint8_t>& body,
+        const std::map<std::string, std::string>& headers)
+        -> result<http_response_base> {
+        kcenon::network::facade::http_facade::client_config cfg{};
+        cfg.timeout = timeout;
+
+        std::string rest = url;
+        bool tls = false;
+        uint16_t default_port = 80;
+        if (rest.rfind("https://", 0) == 0) {
+            tls = true;
+            default_port = 443;
+            rest.erase(0, 8);
+        } else if (rest.rfind("http://", 0) == 0) {
+            rest.erase(0, 7);
+        }
+
+        std::string authority = rest;
+        std::string target = "/";
+        if (const auto slash = rest.find('/'); slash != std::string::npos) {
+            authority = rest.substr(0, slash);
+            target = rest.substr(slash);
+        }
+
+        std::string host = authority;
+        uint16_t port = default_port;
+        if (!authority.empty() && authority.front() == '[') {
+            const auto rb = authority.find(']');
+            if (rb == std::string::npos) {
+                return unexpected{error{error_code::invalid_configuration,
+                    "Malformed IPv6 URL authority"}};
+            }
+            host = authority.substr(1, rb - 1);
+            if (rb + 1 < authority.size() && authority[rb + 1] == ':') {
+                port = static_cast<uint16_t>(std::stoi(authority.substr(rb + 2)));
+            }
+        } else if (const auto colon = authority.rfind(':'); colon != std::string::npos) {
+            host = authority.substr(0, colon);
+            port = static_cast<uint16_t>(std::stoi(authority.substr(colon + 1)));
+        }
+
+        cfg.host = std::move(host);
+        cfg.port = port;
+        cfg.use_tls = tls;
+
+        kcenon::network::http::http_request req{};
+        req.method = method;
+        req.target = std::move(target);
+        req.body = body;
+        req.headers.assign(headers.begin(), headers.end());
+
+        auto response = kcenon::network::facade::http_facade::send_request(cfg, req);
+        if (!response.is_ok()) {
+            return unexpected{error{error_code::internal_error,
+                "HTTP " + method + " request failed: " + response.error().message}};
+        }
+        return convert_response(response.value());
     }
 #endif
 };
@@ -73,17 +135,33 @@ auto cloud_http_client::get(
     const std::map<std::string, std::string>& headers)
     -> result<http_response_base> {
 #if KCENON_WITH_NETWORK_SYSTEM
-    if (!impl_->client) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP client not initialized"}};
+    std::string full_url = url;
+    if (!query.empty()) {
+        auto url_encode = [](const std::string& s) {
+            static constexpr char kHex[] = "0123456789ABCDEF";
+            std::string out;
+            out.reserve(s.size());
+            for (unsigned char c : s) {
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+                    out.push_back(static_cast<char>(c));
+                } else {
+                    out.push_back('%');
+                    out.push_back(kHex[c >> 4]);
+                    out.push_back(kHex[c & 0x0F]);
+                }
+            }
+            return out;
+        };
+        full_url += (full_url.find('?') == std::string::npos) ? "?" : "&";
+        bool first = true;
+        for (const auto& [k, v] : query) {
+            if (!first) full_url += "&";
+            first = false;
+            full_url += url_encode(k) + "=" + url_encode(v);
+        }
     }
-
-    auto response = impl_->client->get(url, query, headers);
-    if (response.is_err()) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP GET request failed"}};
-    }
-    return impl_->convert_response(response.value());
+    return impl_->execute("GET", full_url, {}, headers);
 #else
     (void)url;
     (void)query;
@@ -98,25 +176,8 @@ auto cloud_http_client::post(
     const std::string& body,
     const std::map<std::string, std::string>& headers)
     -> result<http_response_base> {
-#if KCENON_WITH_NETWORK_SYSTEM
-    if (!impl_->client) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP client not initialized"}};
-    }
-
-    auto response = impl_->client->post(url, body, headers);
-    if (response.is_err()) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP POST request failed"}};
-    }
-    return impl_->convert_response(response.value());
-#else
-    (void)url;
-    (void)body;
-    (void)headers;
-    return unexpected{error{error_code::internal_error,
-        "HTTP client not available (KCENON_WITH_NETWORK_SYSTEM not defined)"}};
-#endif
+    std::vector<uint8_t> bytes(body.begin(), body.end());
+    return post(url, bytes, headers);
 }
 
 auto cloud_http_client::post(
@@ -125,17 +186,7 @@ auto cloud_http_client::post(
     const std::map<std::string, std::string>& headers)
     -> result<http_response_base> {
 #if KCENON_WITH_NETWORK_SYSTEM
-    if (!impl_->client) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP client not initialized"}};
-    }
-
-    auto response = impl_->client->post(url, body, headers);
-    if (response.is_err()) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP POST request failed"}};
-    }
-    return impl_->convert_response(response.value());
+    return impl_->execute("POST", url, body, headers);
 #else
     (void)url;
     (void)body;
@@ -150,18 +201,17 @@ auto cloud_http_client::put(
     const std::string& body,
     const std::map<std::string, std::string>& headers)
     -> result<http_response_base> {
-#if KCENON_WITH_NETWORK_SYSTEM
-    if (!impl_->client) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP client not initialized"}};
-    }
+    std::vector<uint8_t> bytes(body.begin(), body.end());
+    return put(url, bytes, headers);
+}
 
-    auto response = impl_->client->put(url, body, headers);
-    if (response.is_err()) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP PUT request failed"}};
-    }
-    return impl_->convert_response(response.value());
+auto cloud_http_client::put(
+    const std::string& url,
+    const std::vector<uint8_t>& body,
+    const std::map<std::string, std::string>& headers)
+    -> result<http_response_base> {
+#if KCENON_WITH_NETWORK_SYSTEM
+    return impl_->execute("PUT", url, body, headers);
 #else
     (void)url;
     (void)body;
@@ -171,31 +221,12 @@ auto cloud_http_client::put(
 #endif
 }
 
-auto cloud_http_client::put(
-    const std::string& url,
-    const std::vector<uint8_t>& body,
-    const std::map<std::string, std::string>& headers)
-    -> result<http_response_base> {
-    std::string body_str(body.begin(), body.end());
-    return put(url, body_str, headers);
-}
-
 auto cloud_http_client::del(
     const std::string& url,
     const std::map<std::string, std::string>& headers)
     -> result<http_response_base> {
 #if KCENON_WITH_NETWORK_SYSTEM
-    if (!impl_->client) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP client not initialized"}};
-    }
-
-    auto response = impl_->client->del(url, headers);
-    if (response.is_err()) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP DELETE request failed"}};
-    }
-    return impl_->convert_response(response.value());
+    return impl_->execute("DELETE", url, {}, headers);
 #else
     (void)url;
     (void)headers;
@@ -209,17 +240,7 @@ auto cloud_http_client::head(
     const std::map<std::string, std::string>& headers)
     -> result<http_response_base> {
 #if KCENON_WITH_NETWORK_SYSTEM
-    if (!impl_->client) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP client not initialized"}};
-    }
-
-    auto response = impl_->client->head(url, headers);
-    if (response.is_err()) {
-        return unexpected{error{error_code::internal_error,
-            "HTTP HEAD request failed"}};
-    }
-    return impl_->convert_response(response.value());
+    return impl_->execute("HEAD", url, {}, headers);
 #else
     (void)url;
     (void)headers;

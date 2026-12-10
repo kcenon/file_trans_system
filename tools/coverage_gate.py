@@ -34,7 +34,18 @@ def main():
     command = [args.llvm_cov, "export", str(library), "-instr-profile=" + str(merged)]
     for binary in objects:
         command.extend(["-object", str(binary)])
-    exported_run = subprocess.run([*command, "-summary-only"], capture_output=True, text=True, check=True)
+    exported_run = subprocess.run([*command, "-summary-only"], capture_output=True, text=True)
+    if exported_run.returncode and "malformed coverage data" in exported_run.stderr and objects:
+        # LLVM 18 can fail to parse unlinked __llvm_covmap sections in static archives
+        # when C++20 headers emit split/COMDAT mappings. Fall back to the linked test
+        # executables; the missing-TU check below still enforces full src/ coverage.
+        command = [args.llvm_cov, "export", str(objects[0]), "-instr-profile=" + str(merged)]
+        for binary in objects[1:]:
+            command.extend(["-object", str(binary)])
+        exported_run = subprocess.run([*command, "-summary-only"], capture_output=True, text=True)
+    if exported_run.returncode:
+        print(exported_run.stderr)
+        exported_run.check_returncode()
     exported = json.loads(exported_run.stdout)
     # LLVM's debug report writes to a shared stream from worker threads and can
     # corrupt the heap (llvm/llvm-project#208182). Keep mismatch diagnostics,
