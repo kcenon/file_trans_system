@@ -30,10 +30,13 @@ public:
     }
 
     ~http_peer() {
-        peer_.reset();
+        if (peer_) {
+            peer_->stop();
+        }
         if (watcher_.joinable()) {
             watcher_.join();
         }
+        peer_.reset();
     }
 
     std::string url() const { return peer_->endpoint() + "/object"; }

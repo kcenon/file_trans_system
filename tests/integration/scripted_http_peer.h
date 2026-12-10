@@ -91,15 +91,20 @@ public:
         port_ = server_->bound_port();
     }
 
-    ~scripted_http_peer() {
+    void stop() {
         if (server_) {
             (void)server_->stop();
+            server_->wait_for_stop();
         }
         std::lock_guard lock(mu_);
         if (!promise_set_) {
             promise_set_ = true;
             promise_.set_value(requests_);
         }
+    }
+
+    ~scripted_http_peer() {
+        stop();
     }
 
     std::string endpoint() const {
