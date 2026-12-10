@@ -10,11 +10,9 @@ TEST_F(ErrorScenarioTest, ConnectionFailureWhenServerNotRunning) {
     EXPECT_FALSE(client.value().is_connected()); EXPECT_LT(std::chrono::steady_clock::now() - start, 1s);
 }
 TEST_F(ErrorScenarioTest, ConnectionTimeoutWithShortTimeout) {
-    asio::io_context context;
-    asio::ip::tcp::acceptor listener(context, {asio::ip::tcp::v4(), 0});
     // A closed loopback port provides deterministic refusal without depending on
     // an external network route. Scripted timeout policy has separate coverage.
-    auto port = listener.local_endpoint().port(); listener.close();
+    auto port = get_available_port();
     auto client = file_transfer_client::builder().with_connect_timeout(20ms).build(); ASSERT_TRUE(client);
     auto start = std::chrono::steady_clock::now();
     EXPECT_FALSE(client.value().connect({"127.0.0.1", port}));

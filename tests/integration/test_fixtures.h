@@ -7,7 +7,7 @@
 #define KCENON_FILE_TRANSFER_TEST_FIXTURES_H
 
 #include <gtest/gtest.h>
-#include <asio.hpp>
+#include <kcenon/network/facade/tcp_facade.h>
 #include <kcenon/file_transfer/core/checksum.h>
 
 #include <kcenon/file_transfer/file_transfer.h>
@@ -188,9 +188,16 @@ protected:
 
 public:
     static auto get_available_port() -> uint16_t {
-        asio::io_context context;
-        asio::ip::tcp::acceptor acceptor(context, {asio::ip::tcp::v4(), 0});
-        return acceptor.local_endpoint().port();
+        kcenon::network::facade::tcp_server_config cfg{};
+        cfg.bind_address = "127.0.0.1";
+        cfg.port = 0;
+        auto srv = kcenon::network::facade::tcp_facade::create_server(cfg);
+        if (!srv.is_ok()) throw std::runtime_error(srv.error().message);
+        auto st = srv.value()->start(0);
+        if (!st.is_ok()) throw std::runtime_error(st.error().message);
+        const auto port = srv.value()->bound_port();
+        (void)srv.value()->stop();
+        return port;
     }
 };
 

@@ -1,76 +1,49 @@
 #include <gtest/gtest.h>
-#include <asio.hpp>
 #include <kcenon/file_transfer/cloud/cloud_http_client.h>
+#include "scripted_http_peer.h"
 
 #include <future>
-#include <sstream>
-#include <thread>
+#include <string>
 
 namespace kcenon::file_transfer {
 namespace {
 
-// One real HTTP exchange, with bounded input and teardown even if the client fails.
+// One real HTTP exchange backed by scripted_http_peer (network_system v1.0.0).
 class http_peer {
 public:
     http_peer(int status, const std::string& response_body)
-        : listener_(io_, {asio::ip::address_v4::loopback(), 0}), socket_(io_),
-          input_(64 * 1024), received_(request_.get_future()) {
-        response_ = "HTTP/1.1 " + std::to_string(status) + " Test\r\n"
-            "Content-Length: " + std::to_string(response_body.size()) +
-            "\r\nX-Request-Id: loopback\r\nConnection: close\r\n\r\n" + response_body;
-        listener_.async_accept(socket_, [this](auto error) {
-            if (error) return;
-            asio::async_read_until(socket_, input_, "\r\n\r\n", [this](auto error, auto size) {
-                if (error) return;
-                std::istream stream(&input_);
-                headers_.resize(size);
-                stream.read(headers_.data(), size);
-                std::istringstream lines(headers_);
-                std::string line;
-                std::size_t length = 0;
-                while (std::getline(lines, line)) {
-                    if (line.starts_with("Content-Length: ")) {
-                        length = std::stoul(line.substr(16));
-                    }
+        : peer_(std::make_unique<test::scripted_http_peer>(
+              std::vector<test::http_reply>{
+                  {status, response_body, {{"X-Request-Id", "loopback"}}}})),
+          received_(request_.get_future()) {
+        watcher_ = std::thread([this] {
+            try {
+                auto reqs = peer_->received().get();
+                if (!reqs.empty()) {
+                    request_.set_value({reqs[0].headers, reqs[0].body});
+                } else {
+                    request_.set_value({"", ""});
                 }
-                if (length > 32 * 1024) return;
-                if (input_.size() >= length) return respond(length);
-                asio::async_read(socket_, input_, asio::transfer_exactly(length - input_.size()),
-                    [this, length](auto error, auto) { if (!error) respond(length); });
-            });
+            } catch (...) {
+            }
         });
-        thread_ = std::thread([this] { io_.run(); });
     }
 
-    ~http_peer() { io_.stop(); thread_.join(); }
-
-    std::string url() const {
-        return "http://127.0.0.1:" + std::to_string(listener_.local_endpoint().port()) + "/object";
+    ~http_peer() {
+        peer_.reset();
+        if (watcher_.joinable()) {
+            watcher_.join();
+        }
     }
 
+    std::string url() const { return peer_->endpoint() + "/object"; }
     std::future<std::pair<std::string, std::string>>& received() { return received_; }
 
 private:
-    void respond(std::size_t length) {
-        std::string body(length, '\0');
-        std::istream stream(&input_);
-        stream.read(body.data(), length);
-        request_.set_value({headers_, body});
-        asio::async_write(socket_, asio::buffer(response_), [this](auto, auto) {
-            asio::error_code ignored;
-            socket_.shutdown(asio::ip::tcp::socket::shutdown_both, ignored);
-            socket_.close(ignored);
-        });
-    }
-
-    asio::io_context io_;
-    asio::ip::tcp::acceptor listener_;
-    asio::ip::tcp::socket socket_;
-    asio::streambuf input_;
-    std::string response_, headers_;
+    std::unique_ptr<test::scripted_http_peer> peer_;
     std::promise<std::pair<std::string, std::string>> request_;
     std::future<std::pair<std::string, std::string>> received_;
-    std::thread thread_;
+    std::thread watcher_;
 };
 
 TEST(CloudHttpLoopbackTest, AllVerbsPreserveWireBodiesHeadersAndStatus) {

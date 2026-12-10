@@ -404,36 +404,21 @@ if(KCENON_WITH_THREAD_SYSTEM AND THREAD_SYSTEM_INCLUDE_DIR)
     endif()
 endif()
 
-if(KCENON_WITH_NETWORK_SYSTEM AND NETWORK_SYSTEM_INCLUDE_DIR)
-    target_include_directories(FileTransSystem PUBLIC ${NETWORK_SYSTEM_INCLUDE_DIR})
-    # KCENON_WITH_COMMON_SYSTEM=1 is required for ABI compatibility with network_system
-    # when linking against the library file (not CMake target). network_system's
-    # Result<T> type changes based on this flag, so both must use the same setting.
+if(KCENON_WITH_NETWORK_SYSTEM AND (NETWORK_SYSTEM_TARGET OR NETWORK_SYSTEM_INCLUDE_DIR))
+    if(NETWORK_SYSTEM_TARGET AND TARGET ${NETWORK_SYSTEM_TARGET})
+        target_link_libraries(FileTransSystem PUBLIC ${NETWORK_SYSTEM_TARGET})
+    elseif(NETWORK_SYSTEM_INCLUDE_DIR)
+        target_include_directories(FileTransSystem PUBLIC ${NETWORK_SYSTEM_INCLUDE_DIR})
+        if(NETWORK_SYSTEM_LIBRARY)
+            target_link_libraries(FileTransSystem PUBLIC ${NETWORK_SYSTEM_LIBRARY})
+        endif()
+    endif()
     target_compile_definitions(FileTransSystem PUBLIC
         KCENON_WITH_NETWORK_SYSTEM=1
         KCENON_WITH_COMMON_SYSTEM=1
     )
-
-    # Link network_system library
-    if(NETWORK_SYSTEM_LIBRARY)
-        target_link_libraries(FileTransSystem PUBLIC ${NETWORK_SYSTEM_LIBRARY})
-        # NetworkSystem may depend on ThreadSystem internally, so link ThreadSystem
-        # again to ensure proper symbol resolution on Unix linkers
-        if(THREAD_SYSTEM_LIBRARY)
-            target_link_libraries(FileTransSystem PUBLIC ${THREAD_SYSTEM_LIBRARY})
-        endif()
-    endif()
-
-    # ASIO is required for network_system headers (they include <asio.hpp>)
-    if(ASIO_TARGET AND TARGET ${ASIO_TARGET})
-        target_link_libraries(FileTransSystem PUBLIC ${ASIO_TARGET})
-        target_compile_definitions(FileTransSystem PUBLIC ASIO_STANDALONE ASIO_NO_DEPRECATED)
-    elseif(ASIO_INCLUDE_DIR)
-        # Use BUILD_INTERFACE to avoid exporting build-tree paths during installation
-        target_include_directories(FileTransSystem PUBLIC
-            $<BUILD_INTERFACE:${ASIO_INCLUDE_DIR}>
-        )
-        target_compile_definitions(FileTransSystem PUBLIC ASIO_STANDALONE ASIO_NO_DEPRECATED)
+    if(THREAD_SYSTEM_LIBRARY)
+        target_link_libraries(FileTransSystem PUBLIC ${THREAD_SYSTEM_LIBRARY})
     endif()
 
     # OpenSSL TLS/Crypto libraries must be linked AFTER network_system

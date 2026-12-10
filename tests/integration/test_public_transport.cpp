@@ -1,4 +1,5 @@
 #include "protocol_peer.h"
+#include <kcenon/network/facade/udp_facade.h>
 #include <kcenon/file_transfer/client/file_transfer_client.h>
 #include <kcenon/file_transfer/server/file_transfer_server.h>
 #include <fstream>
@@ -38,9 +39,14 @@ INSTANTIATE_TEST_SUITE_P(Tcp,PublicTransportTest,::testing::Values(false));
 INSTANTIATE_TEST_SUITE_P(Quic,PublicTransportTest,::testing::Values(true));
 TEST(PublicTransportPolicyTest, QuicHandshakeTimeoutCanBeRepeatedAndDestroyedSafely) {
     // A bound UDP endpoint that never answers makes the deadline deterministic.
-    asio::io_context context;
-    asio::ip::udp::socket silent_peer(context, {asio::ip::udp::v4(), 0});
-    auto port = silent_peer.local_endpoint().port();
+    kcenon::network::facade::udp_facade::server_config udp_cfg{};
+    udp_cfg.bind_address = "127.0.0.1";
+    udp_cfg.port = 0;
+    udp_cfg.auto_start = true;
+    auto silent_peer = kcenon::network::facade::udp_facade::create_server(udp_cfg);
+    ASSERT_TRUE(silent_peer.is_ok());
+    ASSERT_TRUE(silent_peer.value()->start(0).is_ok());
+    auto port = silent_peer.value()->bound_port();
     for (int attempt = 0; attempt < 3; ++attempt) {
         quic_transport_config config; config.enable_0rtt = false;
         auto built = file_transfer_client::builder().with_transport(config)
