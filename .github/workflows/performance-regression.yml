@@ -1,0 +1,76 @@
+name: Performance Regression
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'include/**'
+      - 'src/**'
+      - 'benchmarks/**'
+      - 'tools/*benchmark*'
+      - 'CMakeLists.txt'
+      - '.github/workflows/performance-regression.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  performance-regression:
+    uses: kcenon/common_system/.github/workflows/reusable-perf-regression.yml@main
+    with:
+      apt-packages: 'cmake ninja-build clang-18 llvm-18 libssl-dev liblz4-dev libcurl4-openssl-dev'
+      repetitions: 3
+      threshold-pct: 15
+      timeout-minutes: 45
+      comment-title: 'file_trans_system Performance A/B Report'
+      setup-cmd: |
+        export CC=clang-18 CXX=clang++-18
+        cd "$WORKSPACE_ROOT/work-head"
+        python3 tools/bootstrap_dependencies.py \
+          --jobs 4 \
+          --build-type Release \
+          --build-directory build
+      build-cmd: |
+        export CC=clang-18 CXX=clang++-18
+        python3 tools/build_transfer_benchmarks.py \
+          --build "$BUILD_DIR" \
+          --dependency-build build
+      run-cmd: |
+        ART_DIR="$BUILD_DIR/run-artifacts"
+        rm -rf "$ART_DIR"
+        python3 tools/run_transfer_benchmarks.py \
+          --build "$BUILD_DIR" \
+          --profile smoke \
+          --warmups 1 \
+          --repeats 2 \
+          --artifacts "$ART_DIR"
+        python3 - "$ART_DIR/results.json" "$PERF_OUT" << 'PY'
+        import json, sys
+        src, dst = sys.argv[1], sys.argv[2]
+        data = json.loads(open(src, encoding="utf-8").read())
+        benches = []
+        for s in data.get("summaries", []):
+            c = s.get("case", {})
+            mb = c.get("file_bytes", 0) // (1024 * 1024)
+            name = f"BM_{c.get('operation','op')}_{mb}MB_{c.get('clients',1)}c_{c.get('compression','none')}"
+            lat = s.get("transfer_latency_seconds") or {}
+            tput = s.get("aggregate_payload_MB_per_second") or {}
+            rss = s.get("server_peak_rss_bytes") or {}
+            lat_v = lat.get("median", lat.get("p50", lat.get("mean")))
+            tput_v = tput.get("median", tput.get("p50", tput.get("mean")))
+            rss_v = rss.get("median", rss.get("p50", rss.get("max")))
+            if lat_v is not None:
+                entry = {
+                    "name": name,
+                    "real_time": float(lat_v) * 1000.0,
+                    "time_unit": "ms",
+                }
+                if tput_v is not None:
+                    entry["bytes_per_second"] = float(tput_v) * 1024.0 * 1024.0
+                if rss_v is not None:
+                    entry["peak_rss_bytes"] = float(rss_v)
+                benches.append(entry)
+        open(dst, "w", encoding="utf-8").write(json.dumps({"benchmarks": benches}, indent=2) + "\n")
+        PY
