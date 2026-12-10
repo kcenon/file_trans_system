@@ -125,7 +125,7 @@ TEST_P(InvalidDownloadTest, InvalidStreamNeverCommitsAFile) {
     auto server = std::make_shared<network::core::messaging_server>("invalid-download");
     server->set_connection_callback([failure](auto session) {
         auto decoder = std::make_shared<wire::stream_decoder>();
-        std::weak_ptr<network::session::messaging_session> weak = session;
+        std::weak_ptr<network::interfaces::i_session> weak = session;
         session->set_receive_callback([failure, decoder, weak](const auto& bytes) {
             auto peer = weak.lock(); if (!peer) return;
             auto frames = decoder->feed(bytes); if (!frames) return;
