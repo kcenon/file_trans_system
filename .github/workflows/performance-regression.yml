@@ -31,12 +31,12 @@ jobs:
         python3 tools/bootstrap_dependencies.py \
           --jobs 4 \
           --build-type Release \
-          --build-directory "$WORKSPACE_ROOT/deps-build"
+          --build-directory build
       build-cmd: |
         export CC=clang-18 CXX=clang++-18
         python3 tools/build_transfer_benchmarks.py \
           --build "$BUILD_DIR" \
-          --dependency-build "$WORKSPACE_ROOT/deps-build"
+          --dependency-build build
       run-cmd: |
         ART_DIR="$BUILD_DIR/run-artifacts"
         rm -rf "$ART_DIR"
