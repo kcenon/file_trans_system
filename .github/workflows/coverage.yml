@@ -18,6 +18,8 @@ jobs:
       - name: Test CI service readiness handling
         run: python3 -m unittest discover -s tools/tests -p 'test_*.py'
       - uses: ./.github/actions/setup
+        with:
+          build-type: Release
       - uses: actions/setup-go@v5
         with:
           go-version: '1.24.6'
