@@ -43,8 +43,8 @@ jobs:
         python3 tools/run_transfer_benchmarks.py \
           --build "$BUILD_DIR" \
           --profile smoke \
-          --warmups 0 \
-          --repeats 1 \
+          --warmups 1 \
+          --repeats 2 \
           --artifacts "$ART_DIR"
         python3 - "$ART_DIR/results.json" "$PERF_OUT" << 'PY'
         import json, sys
