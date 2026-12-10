@@ -56,9 +56,19 @@ def main():
     for name, flags in definitions.items():
         source = workspace / name
         extra = []
+        cxx_flags = []
+        c_flags = []
         if args.sanitizer:
             instrumentation = f"-fsanitize={args.sanitizer} -fno-omit-frame-pointer -g"
-            extra = ["-DCMAKE_CXX_FLAGS=" + instrumentation, "-DCMAKE_C_FLAGS=" + instrumentation]
+            cxx_flags.append(instrumentation)
+            c_flags.append(instrumentation)
+        if name == "network_system":
+            # Ensure network_system compiles with the same common_system Result<T> ABI as file_trans_system.
+            cxx_flags.append(f"-I{workspace / 'common_system' / 'include'}")
+        if cxx_flags:
+            extra.append("-DCMAKE_CXX_FLAGS=" + " ".join(cxx_flags))
+        if c_flags:
+            extra.append("-DCMAKE_C_FLAGS=" + " ".join(c_flags))
         if name != "thread_system" and name != "network_system":
             extra.append("-DTHREAD_SYSTEM_LIBRARY=" + str(workspace / "thread_system" / args.build_directory / "lib/libThreadSystem.a"))
         run(["cmake", "-S", source, "-B", source / args.build_directory, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + args.build_type, *flags, *extra])
