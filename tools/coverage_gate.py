@@ -34,7 +34,10 @@ def main():
     command = [args.llvm_cov, "export", str(library), "-instr-profile=" + str(merged)]
     for binary in objects:
         command.extend(["-object", str(binary)])
-    exported_run = subprocess.run([*command, "-summary-only"], capture_output=True, text=True, check=True)
+    exported_run = subprocess.run([*command, "-summary-only"], capture_output=True, text=True)
+    if exported_run.returncode:
+        print(exported_run.stderr)
+        exported_run.check_returncode()
     exported = json.loads(exported_run.stdout)
     # LLVM's debug report writes to a shared stream from worker threads and can
     # corrupt the heap (llvm/llvm-project#208182). Keep mismatch diagnostics,
