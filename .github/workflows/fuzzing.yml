@@ -1,0 +1,74 @@
+name: Fuzzing Tests
+
+on:
+  schedule:
+    # Weekly staggered schedule (Sunday 08:11 UTC)
+    - cron: '11 8 * * 0'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'include/kcenon/file_transfer/core/protocol_*'
+      - 'include/kcenon/file_transfer/core/chunk_*'
+      - 'tests/fuzz/**'
+      - '.github/workflows/fuzzing.yml'
+  workflow_dispatch:
+    inputs:
+      fuzz_duration:
+        description: 'Fuzzing duration in seconds'
+        required: false
+        default: '300'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'ci' }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz Protocol Codec (libFuzzer + ASan/UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Clang 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 llvm-18
+
+      - name: Build fuzz_protocol_codec
+        run: |
+          mkdir -p build-fuzz corpus/protocol_codec
+          clang++-18 -std=c++20 -O1 -g \
+            -fsanitize=fuzzer,address,undefined \
+            -fno-omit-frame-pointer \
+            -Iinclude \
+            tests/fuzz/fuzz_protocol_codec.cpp \
+            -o build-fuzz/fuzz_protocol_codec
+
+      - name: Run fuzz_protocol_codec
+        shell: bash
+        env:
+          FUZZ_DURATION: ${{ github.event_name == 'pull_request' && '20' || (github.event.inputs.fuzz_duration || '300') }}
+        run: |
+          ./build-fuzz/fuzz_protocol_codec corpus/protocol_codec \
+            -max_total_time="${FUZZ_DURATION}" \
+            -max_len=8192 \
+            -print_final_stats=1 \
+            2>&1 | tee fuzz_protocol_codec.log
+
+      - name: Upload crashes
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: file-trans-fuzz-crashes
+          path: |
+            crash-*
+            leak-*
+            timeout-*
+            fuzz_protocol_codec.log
+          if-no-files-found: ignore
