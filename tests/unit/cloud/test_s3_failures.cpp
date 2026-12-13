@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 #include <kcenon/file_transfer/cloud/s3_storage.h>
-#include <kcenon/network/facade/tcp_facade.h>
 
 namespace kcenon::file_transfer {
 namespace {
@@ -34,26 +33,23 @@ TEST(S3FailureTest, DefaultAwsEndpointUsesSignedTransport) {
 }
 
 TEST(S3FailureTest, UnreachableEndpointNeverConnectsOrCountsUploadedBytes) {
-    uint16_t port = 0;
-    {
-        kcenon::network::facade::tcp_server_config probe_cfg{};
-        probe_cfg.bind_address = "127.0.0.1";
-        probe_cfg.port = 0;
-        auto probe = kcenon::network::facade::tcp_facade::create_server(probe_cfg);
-        ASSERT_TRUE(probe.is_ok());
-        ASSERT_TRUE(probe.value()->start(0).is_ok());
-        port = probe.value()->bound_port();
-        (void)probe.value()->stop();
-    }
-    auto config = test_config(); config.endpoint = "http://127.0.0.1:" + std::to_string(port); config.use_path_style = true;
+    // Use RFC 5737 TEST-NET-1 documentation address (non-routable) with a short
+    // request timeout so the test never races on an ephemeral local port.
+    auto config = test_config();
+    config.endpoint = "http://192.0.2.1:9";
+    config.use_path_style = true;
     config.retry.max_attempts = 1;
+    config.request_timeout = std::chrono::milliseconds(100);
     auto storage = s3_storage::create(config, credentials());
-    auto connected = storage->connect(); ASSERT_FALSE(connected); EXPECT_FALSE(storage->is_connected());
+    auto connected = storage->connect();
+    ASSERT_FALSE(connected);
+    EXPECT_FALSE(storage->is_connected());
     EXPECT_TRUE(connected.error().code == error_code::connection_failed ||
                 connected.error().code == error_code::connection_timeout)
         << "Unexpected error code: " << static_cast<int>(connected.error().code);
     EXPECT_FALSE(storage->upload("key", std::vector<std::byte>(4)));
-    EXPECT_EQ(storage->get_statistics().upload_count, 0); EXPECT_EQ(storage->get_statistics().bytes_uploaded, 0);
+    EXPECT_EQ(storage->get_statistics().upload_count, 0);
+    EXPECT_EQ(storage->get_statistics().bytes_uploaded, 0);
 }
 
 TEST(S3FailureTest, HeadHttpFailuresAndExhaustedTransportRetriesRemainErrors) {
