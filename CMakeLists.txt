@@ -330,6 +330,7 @@ endif()
 
 add_library(FileTransSystem ${FILE_TRANS_SOURCES})
 
+add_library(kcenon::FileTransSystem ALIAS FileTransSystem)
 add_library(kcenon::file_transfer ALIAS FileTransSystem)
 
 # Set target properties
