@@ -1,8 +1,8 @@
-> Status: archived 2026-09. No further maintenance; kept for reference.
->
-> Selected TCP behavior was rechecked locally in the audit implementation; see the scoped evidence and remaining gaps below.
-
 # file_trans_system
+
+**Status: active** | **Source version:** 0.2.0 (no tagged release published yet)
+
+> Selected TCP behavior was rechecked locally in the audit implementation; see the scoped evidence and remaining gaps below.
 
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://isocpp.org/std/the-standard)
 [![License: BSD-3-Clause](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
@@ -328,25 +328,25 @@ The library uses a custom lightweight binary protocol optimized for file transfe
 
 ## Dependencies
 
-file_trans_system is built on top of the kcenon ecosystem libraries:
+`file_trans_system` sits at **Tier 5 (`active`)** in the 14-repository kcenon C++20 ecosystem:
 
-| System | Required | Purpose |
-|--------|----------|---------|
-| common_system | Yes | Result<T>, error handling, time utilities |
-| thread_system | Yes | `typed_thread_pool<pipeline_stage>` for parallel pipeline processing |
-| **network_system** | Yes | **TCP/TLS 1.3 transport layer (Phase 1), QUIC transport (Phase 2)** |
-| container_system | Yes | Bounded queues for backpressure |
-| LZ4 | Yes | Compression library (v1.9.0+) |
-| **OpenSSL** | Yes | TLS encryption and QUIC transport support (v3.0+) |
-| logger_system | Optional | Structured logging |
-| monitoring_system | Optional | Metrics export |
+| System | Tier | Required | Purpose |
+|--------|------|----------|---------|
+| [common_system](https://github.com/kcenon/common_system) | Tier 0 | Yes | `Result<T>`, error handling, shared interfaces |
+| [thread_system](https://github.com/kcenon/thread_system) | Tier 1 | Yes | `typed_thread_pool<pipeline_stage>` for parallel pipeline processing |
+| [container_system](https://github.com/kcenon/container_system) | Tier 1 | Yes | Type-safe containers and bounded queues for backpressure |
+| [network_system](https://github.com/kcenon/network_system) | Tier 4 | Yes | Zero-Asio C++20 transport layer (TCP/TLS) |
+| [logger_system](https://github.com/kcenon/logger_system) | Tier 2 | Optional (default ON) | Structured async logging (`KCENON_WITH_LOGGER_SYSTEM`) |
+| LZ4 | Third-party | Yes | Compression library (v1.9.0+) |
+| OpenSSL | Third-party | Yes | AES-256-GCM encryption and TLS support (v3.0+) |
 
-> **Note**: The transport layer is implemented using **network_system**, which provides both TCP and QUIC transports. No external transport library is required.
+> **Note**: The transport layer uses Zero-Asio **network_system** (Tier 4). See [Ecosystem Integration](docs/ECOSYSTEM.md) and the [kcenon Ecosystem Overview](https://github.com/kcenon/common_system/blob/main/docs/ECOSYSTEM_OVERVIEW.md) for the full Tier 0-6 hierarchy.
 
 ## Documentation
 
 | Document | Description |
 |----------|-------------|
+| [Ecosystem Integration](docs/ECOSYSTEM.md) | Position in the 14-repository kcenon ecosystem ([Ecosystem Overview](https://github.com/kcenon/common_system/blob/main/docs/ECOSYSTEM_OVERVIEW.md)) |
 | [Quick Reference](docs/reference/quick-reference.md) | Common operations cheat sheet |
 | [API Reference](docs/reference/api-reference.md) | Complete API documentation |
 | [Protocol Specification](docs/reference/protocol-spec.md) | Wire protocol details |
@@ -398,16 +398,78 @@ Build all pinned sibling dependencies with the same toolchain. Windows is unveri
 
 ### Ecosystem Dependencies
 
-file_trans_system requires the following sibling repositories to be present:
+`file_trans_system` is a **Tier 5 (`active`)** top-level domain service in the kcenon ecosystem. Solid arrows indicate required ecosystem dependencies; dashed arrows indicate optional or integration-mode dependencies.
+
+```mermaid
+graph TD
+    common["Tier 0: common_system"]
+    thread["Tier 1: thread_system"]
+    container["Tier 1: container_system"]
+    logger["Tier 2: logger_system"]
+    monitoring["Tier 3: monitoring_system"]
+    database["Tier 3: database_system"]
+    network["Tier 4: network_system (Zero-Asio)"]
+    messaging["Tier 5: messaging_system (experimental)"]
+    file_trans["Tier 5: file_trans_system"]
+    pacs["Tier 5: pacs_system"]
+    bridge["Tier 6: pacs_bridge"]
+    viewer["Tier 6: dicom_viewer"]
+
+    thread --> common
+    container --> common
+    logger --> common
+    logger -.-> thread
+    monitoring --> common
+    monitoring --> thread
+    monitoring -.-> logger
+    monitoring -.-> network
+    database --> common
+    database -.-> thread
+    database -.-> container
+    database -.-> logger
+    database -.-> monitoring
+    network --> common
+    network --> thread
+    messaging --> common
+    messaging --> thread
+    messaging --> container
+    messaging -.-> network
+    messaging -.-> logger
+    messaging -.-> monitoring
+    messaging -.-> database
+    file_trans --> common
+    file_trans --> thread
+    file_trans --> container
+    file_trans --> network
+    file_trans -.-> logger
+    pacs --> common
+    pacs --> thread
+    pacs --> container
+    pacs --> logger
+    pacs --> network
+    pacs -.-> database
+    pacs -.-> monitoring
+    bridge -.-> pacs
+    bridge -.-> messaging
+    bridge -.-> network
+    viewer --> pacs
+
+    style file_trans fill:#f9f,stroke:#333,stroke-width:3px
+```
+
+`file_trans_system` builds against the following sibling repositories (with `logger_system` enabled by default via `KCENON_WITH_LOGGER_SYSTEM=ON`):
 
 ```
 parent_directory/
-├── file_trans_system/     # This repository
-├── common_system/         # Required: Core utilities
-├── thread_system/         # Required: Thread pool
-├── network_system/        # Required: Network transport
-└── container_system/      # Required: Data containers
+├── file_trans_system/     # Tier 5: This repository
+├── common_system/         # Tier 0 (Required): Foundation interfaces, Result<T>
+├── thread_system/         # Tier 1 (Required): Thread pool
+├── container_system/      # Tier 1 (Required): Data containers
+├── logger_system/         # Tier 2 (Optional, default ON): Structured logging
+└── network_system/        # Tier 4 (Required): Zero-Asio network transport
 ```
+
+See [Ecosystem Integration](docs/ECOSYSTEM.md) and [kcenon Ecosystem Overview](https://github.com/kcenon/common_system/blob/main/docs/ECOSYSTEM_OVERVIEW.md) for details.
 
 Bootstrap the exact sibling revisions instead of checking out arbitrary dependency heads:
 

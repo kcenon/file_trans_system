@@ -1,7 +1,8 @@
-> 상태: 2026-09 보관 처리. 추가 유지보수 없이 참고용으로 보존합니다.
-> 아래 현황은 로컬 검증 범위이며, 저장소의 유지보수 상태를 변경하지 않습니다.
-
 # file_trans_system
+
+**상태: active** | **소스 버전:** 0.2.0 (아직 태그된 릴리스 없음)
+
+> 아래 현황은 로컬 검증 범위입니다. 자세한 요구사항 현황은 [구현 현황](docs/IMPLEMENTATION_STATUS.md)을 참조하세요.
 
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg)](https://isocpp.org/std/the-standard)
 [![License: BSD-3-Clause](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
@@ -284,24 +285,25 @@ auto detected_config = pipeline_config::auto_detect();
 
 ## 의존성
 
-file_trans_system은 kcenon 에코시스템 라이브러리를 기반으로 구축되었습니다:
+`file_trans_system`은 14개 저장소로 구성된 kcenon C++20 생태계의 **Tier 5 (`active`)** 계층에 위치합니다:
 
-| 시스템 | 필수 | 용도 |
-|-------|-----|-----|
-| common_system | 예 | Result<T>, 오류 처리, 시간 유틸리티 |
-| thread_system | 예 | 파이프라인 병렬 처리를 위한 `typed_thread_pool<pipeline_stage>` |
-| **network_system** | 예 | **TCP/TLS 1.3 전송 계층 (Phase 1), QUIC 전송 (Phase 2)** |
-| container_system | 예 | 백프레셔를 위한 제한된 큐 |
-| LZ4 | 예 | 압축 라이브러리 (v1.9.0+) |
-| logger_system | 선택 | 구조화된 로깅 |
-| monitoring_system | 선택 | 메트릭 내보내기 |
+| 시스템 | 계층 | 필수 | 용도 |
+|-------|------|-----|-----|
+| [common_system](https://github.com/kcenon/common_system) | Tier 0 | 예 | `Result<T>`, 오류 처리, 공통 인터페이스 |
+| [thread_system](https://github.com/kcenon/thread_system) | Tier 1 | 예 | 파이프라인 병렬 처리를 위한 `typed_thread_pool<pipeline_stage>` |
+| [container_system](https://github.com/kcenon/container_system) | Tier 1 | 예 | 타입 안전 컨테이너 및 백프레셔용 제한된 큐 |
+| [network_system](https://github.com/kcenon/network_system) | Tier 4 | 예 | Zero-Asio C++20 전송 계층 (TCP/TLS) |
+| [logger_system](https://github.com/kcenon/logger_system) | Tier 2 | 선택 (기본 ON) | 구조화된 비동기 로깅 (`KCENON_WITH_LOGGER_SYSTEM`) |
+| LZ4 | 서드파티 | 예 | 압축 라이브러리 (v1.9.0+) |
+| OpenSSL | 서드파티 | 예 | AES-256-GCM 암호화 및 TLS 지원 (v3.0+) |
 
-> **참고**: 전송 계층은 **network_system**을 사용하여 구현되며, TCP와 QUIC 전송을 모두 제공합니다. 별도의 외부 전송 라이브러리가 필요하지 않습니다.
+> **참고**: 전송 계층은 Zero-Asio **network_system**(Tier 4)을 사용합니다. 전체 Tier 0-6 계층 구조는 [생태계 통합](docs/ECOSYSTEM.md) 및 [kcenon 생태계 개요](https://github.com/kcenon/common_system/blob/main/docs/ECOSYSTEM_OVERVIEW.md)를 참조하세요.
 
 ## 문서
 
 | 문서 | 설명 |
 |-----|------|
+| [생태계 통합 (Ecosystem Integration)](docs/ECOSYSTEM.md) | 14개 저장소 kcenon 생태계 위치 및 의존성 ([생태계 개요](https://github.com/kcenon/common_system/blob/main/docs/ECOSYSTEM_OVERVIEW.md)) |
 | [빠른 참조](docs/reference/quick-reference_KR.md) | 일반 작업 치트 시트 |
 | [API 참조](docs/reference/api-reference_KR.md) | 완전한 API 문서 |
 | [프로토콜 사양](docs/reference/protocol-spec_KR.md) | 와이어 프로토콜 상세 |
@@ -348,6 +350,88 @@ Build all pinned sibling dependencies with the same toolchain. Windows is unveri
   - MSVC 19.29+
 - CMake 3.20+
 - LZ4 라이브러리 (v1.9.0+)
+- OpenSSL (v3.0+)
+
+### 생태계 의존성
+
+`file_trans_system`은 kcenon 생태계의 **Tier 5 (`active`)** 최상위 도메인 서비스입니다. 실선 화살표는 필수 생태계 의존성, 점선 화살표는 선택적 또는 통합 모드 의존성을 나타냅니다.
+
+```mermaid
+graph TD
+    common["Tier 0: common_system"]
+    thread["Tier 1: thread_system"]
+    container["Tier 1: container_system"]
+    logger["Tier 2: logger_system"]
+    monitoring["Tier 3: monitoring_system"]
+    database["Tier 3: database_system"]
+    network["Tier 4: network_system (Zero-Asio)"]
+    messaging["Tier 5: messaging_system (experimental)"]
+    file_trans["Tier 5: file_trans_system"]
+    pacs["Tier 5: pacs_system"]
+    bridge["Tier 6: pacs_bridge"]
+    viewer["Tier 6: dicom_viewer"]
+
+    thread --> common
+    container --> common
+    logger --> common
+    logger -.-> thread
+    monitoring --> common
+    monitoring --> thread
+    monitoring -.-> logger
+    monitoring -.-> network
+    database --> common
+    database -.-> thread
+    database -.-> container
+    database -.-> logger
+    database -.-> monitoring
+    network --> common
+    network --> thread
+    messaging --> common
+    messaging --> thread
+    messaging --> container
+    messaging -.-> network
+    messaging -.-> logger
+    messaging -.-> monitoring
+    messaging -.-> database
+    file_trans --> common
+    file_trans --> thread
+    file_trans --> container
+    file_trans --> network
+    file_trans -.-> logger
+    pacs --> common
+    pacs --> thread
+    pacs --> container
+    pacs --> logger
+    pacs --> network
+    pacs -.-> database
+    pacs -.-> monitoring
+    bridge -.-> pacs
+    bridge -.-> messaging
+    bridge -.-> network
+    viewer --> pacs
+
+    style file_trans fill:#f9f,stroke:#333,stroke-width:3px
+```
+
+`file_trans_system`은 다음 형제 저장소와 함께 빌드됩니다 (`logger_system`은 `KCENON_WITH_LOGGER_SYSTEM=ON` 기본 활성화):
+
+```
+parent_directory/
+├── file_trans_system/     # Tier 5: 현재 저장소
+├── common_system/         # Tier 0 (필수): 기반 인터페이스, Result<T>
+├── thread_system/         # Tier 1 (필수): 스레드 풀
+├── container_system/      # Tier 1 (필수): 데이터 컨테이너
+├── logger_system/         # Tier 2 (선택, 기본 ON): 구조화된 로깅
+└── network_system/        # Tier 4 (필수): Zero-Asio 네트워크 전송
+```
+
+자세한 내용은 [생태계 통합](docs/ECOSYSTEM.md) 및 [kcenon 생태계 개요](https://github.com/kcenon/common_system/blob/main/docs/ECOSYSTEM_OVERVIEW.md)를 참조하세요.
+
+임의의 의존성 브랜치 대신 `cmake/dependency-revisions.json`에 고정된 리비전으로 부트스트랩합니다:
+
+~~~sh
+python3 tools/bootstrap_dependencies.py --jobs 4
+~~~
 
 ### 빌드 명령어
 
