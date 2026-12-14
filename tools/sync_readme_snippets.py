@@ -15,7 +15,7 @@ status = (root / "docs/IMPLEMENTATION_STATUS.md").read_text()
 blocks["roadmap"] = status.split("<!-- roadmap:start -->\n", 1)[1].split("\n<!-- roadmap:end -->", 1)[0]
 blocks["roadmap"] = blocks["roadmap"].replace("](protocol/", "](docs/protocol/").replace("](validation/", "](docs/validation/")
 failed = []
-for filename in ("README.md", "README_KR.md"):
+for filename in ("README.md", "README.kr.md"):
     path = root / filename
     original = path.read_text()
     updated = original
