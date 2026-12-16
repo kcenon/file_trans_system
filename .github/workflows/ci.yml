@@ -18,7 +18,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       - name: Build pinned configuration
         run: python3 tools/ci_build.py --examples --encryption ${{ matrix.encryption }}
@@ -31,7 +31,7 @@ jobs:
       - name: Prove no-op transfers and incorrect results fail the regressions
         if: matrix.os == 'ubuntu-24.04' && matrix.encryption == 'ON'
         run: python3 tools/check_regression_mutations.py --artifacts build/mutation-results
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: tests-${{ matrix.os }}-crypto-${{ matrix.encryption }}
@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       - uses: actions/setup-go@v5
         with:
@@ -52,7 +52,7 @@ jobs:
       - run: python3 tools/ci_build.py
       - name: Build pinned MinIO, require readiness and execute real S3 operations
         run: python3 tools/run_minio_tests.py --test-binary build/bin/file_trans_cloud_integration_tests --artifacts build/minio-results
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: minio-service-results

@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
       - run: python3 tools/ci_build.py
       - name: Require explicit credentials and existing authorized object
@@ -17,7 +17,7 @@ jobs:
           GCS_SERVICE_ACCOUNT_JSON: ${{ secrets.GCS_SIGNING_TEST_SERVICE_ACCOUNT_JSON }}
           GCS_SIGNING_TEST_BUCKET: ${{ vars.GCS_SIGNING_TEST_BUCKET }}
           GCS_SIGNING_TEST_OBJECT: ${{ vars.GCS_SIGNING_TEST_OBJECT }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: explicit-gcs-results
