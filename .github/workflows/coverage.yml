@@ -14,7 +14,7 @@ jobs:
     env:
       LLVM_PROFILE_FILE: ${{ github.workspace }}/build/profiles/%m-%p.profraw
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Test CI service readiness handling
         run: python3 -m unittest discover -s tools/tests -p 'test_*.py'
       - uses: ./.github/actions/setup
@@ -31,7 +31,7 @@ jobs:
       - run: python3 tools/run_minio_tests.py --test-binary build/bin/file_trans_cloud_integration_tests --artifacts build/minio-results
       - name: Require 80 percent across the complete project archive and headers
         run: python3 tools/coverage_gate.py --build build --output build/coverage --llvm-cov llvm-cov-18 --llvm-profdata llvm-profdata-18 --minimum 80
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: coverage-and-executed-tests
