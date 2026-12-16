@@ -54,7 +54,14 @@ jobs:
         for s in data.get("summaries", []):
             c = s.get("case", {})
             mb = c.get("file_bytes", 0) // (1024 * 1024)
-            name = f"BM_{c.get('operation','op')}_{mb}MB_{c.get('clients',1)}c_{c.get('compression','none')}"
+            limit = int(c.get("limit_bytes_per_second", 0) or 0)
+            suffix = ""
+            if limit > 0:
+                if limit % (1024 * 1024) == 0:
+                    suffix = f"_limit{limit // (1024 * 1024)}MBps"
+                else:
+                    suffix = f"_limit{limit // 1024}KBps"
+            name = f"BM_{c.get('operation','op')}_{mb}MB_{c.get('clients',1)}c_{c.get('compression','none')}{suffix}"
             lat = s.get("transfer_latency_seconds") or {}
             tput = s.get("aggregate_payload_MB_per_second") or {}
             rss = s.get("server_peak_rss_bytes") or {}
