@@ -23,7 +23,7 @@
 - **압축 및 무결성**: 적응형 LZ4 압축, 청크별 CRC32 및 전체 파일 SHA-256 검증.
 - **청크 암호화 및 보안**: 사전 공유 키 기반 선택적 AES-256-GCM 청크 암호화(`FILE_TRANS_ENABLE_ENCRYPTION=ON`), `protocol_codec` libFuzzer 타깃 및 진단 소크 CI(`#195`, `#197`).
 - **복구 및 흐름 제어**: 연결 끊김 감지 자동 재연결, 영속 전송 체크포인트, 완료 기반 배치 전송, 대역폭 스로틀링, 쿼터 및 유계 파이프라인 수락 제어.
-- **측정된 동시성 한계**: 로컬 1 GB 왕복 전송 통과. 100 클라이언트 동시 부하에서 다운로드는 통과하나 동시 업로드는 서버 수신 예산 상한에 도달할 수 있습니다([docs/validation/PUBLIC_API_BENCHMARKS.md](docs/validation/PUBLIC_API_BENCHMARKS.md) 참조).
+- **측정된 동시성 한계**: 로컬 루프백 1 GB 왕복 전송과 2026-10-15 100 클라이언트 동시 업로드/다운로드 전체 프로파일 재실행(44/44 실행)이 통과했습니다. 전용 LAN 환경 처리량은 미측정 상태입니다([docs/validation/PUBLIC_API_BENCHMARKS.md](docs/validation/PUBLIC_API_BENCHMARKS.md) 참조).
 - **클라우드 스토리지**: S3는 로컬 MinIO 검증 통과, GCS 서명은 독립 테스트 벡터 검증 통과(라이브 클라우드 엔드포인트는 CI 미검증).
 
 > **보안 / 전송 기본값 안내:** 기본 `file_transfer_server` TCP 리스너는 TLS 전송 또는 AES-256-GCM 청크 암호화를 명시적으로 구성하지 않으면 평문 TCP로 통신합니다. 공유 키 기반 청크 암호화는 TLS 1.3 전송 계층 인증을 대체하지 않으므로 로컬 테스트 시 루프백/격리 네트워크를 사용하고 운영 환경에서는 전송 계층 보안을 활성화하세요.
@@ -201,7 +201,7 @@ int main(int argc, char** argv) {
 | 3. Client foundation | FR-02/03/05/07, NFR-13 | Validated (scoped): TCP transfers, failure handling and reconnect [#176–#179, #185](docs/protocol/RECONNECTION.md) | Optional authentication and TLS 1.3 NFR-16/17 remain open; reconnect does not imply resume |
 | 4. Compression and resume | FR-09/11/14/15 | Validated (scoped): plain/encrypted process crash recovery and compression [#183, #186](docs/protocol/RESUME.md) | Subsecond recovery only measured on a small loopback fixture; large-prefix validation remains linear |
 | 5. Advanced features | FR-04/06/10/12/13/16/18 | Validated (scoped): batch, progress, throttling, quotas and admission [#187–#188](docs/protocol/BATCH_TRANSFERS.md) | “Without degradation” and 5% bandwidth tolerance need qualification; 100-client uploads and downloads now all pass [#190](docs/validation/PUBLIC_API_BENCHMARKS.md) |
-| 6. Integration and polish | PRD §10, NFR-01–10/22 | Validated (scoped): public monitoring/quota, logger, cloud/hybrid persistence and compiled examples [#189–#191](docs/validation/CONTINUATION_176_190.md) | Coverage 73.52% <80%; full macOS TSAN fails on reproduced errno runtime reports; leak freedom, Windows and dedicated LAN unverified |
+| 6. Integration and polish | PRD §10, NFR-01–10/22 | Validated (scoped): public monitoring/quota, logger, cloud/hybrid persistence and compiled examples [#189–#191](docs/validation/CONTINUATION_176_190.md) | Line coverage gate passes in CI (80.94%, 16556/20455 lines on 2026-12-16; PR #192 at 80.11%); full macOS TSAN fails on reproduced errno runtime reports; leak freedom, Windows, live cloud endpoints, and dedicated LAN remain unverified |
 | 7. QUIC (optional) | PRD §9 phase 7, NFR-16 | Component: public transport selection and repaired QUIC timeout cleanup [#184](docs/protocol/TRANSPORTS.md) | QUIC handshake/key installation and certificate/UDP routing remain blocked in pinned dependency; 0-RTT/migration unvalidated |
 <!-- roadmap:end -->
 
