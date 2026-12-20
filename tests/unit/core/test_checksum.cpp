@@ -362,4 +362,30 @@ TEST_F(ChecksumTest, SliceBy8CRC32UnalignedOffsetsAndLengths) {
     }
 }
 
+TEST_F(ChecksumTest, Sha256HasherMoveResetAndFileFromErrorPaths) {
+    EXPECT_EQ(checksum::sha256(std::span<const std::byte>{}),
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+    sha256_hasher h1;
+    const std::string part = "abc";
+    h1.update(std::as_bytes(std::span{part.data(), part.size()}));
+    sha256_hasher h2(std::move(h1));
+    EXPECT_TRUE(h1.finalize_bytes() == (std::array<uint8_t, 32>{}));
+    h1.reset();
+    h1 = std::move(h2);
+    EXPECT_EQ(h1.finalize(), checksum::sha256(std::as_bytes(std::span{part.data(), part.size()})));
+
+    sha256_hasher missing_hasher;
+    auto missing = checksum::sha256_file_from(test_dir_ / "no_such_file.bin", 0, missing_hasher);
+    ASSERT_FALSE(missing.has_value());
+    EXPECT_EQ(missing.error().code, error_code::file_not_found);
+
+    auto small = create_test_file("small.bin", "hi");
+    sha256_hasher tail_hasher;
+    auto past_eof = checksum::sha256_file_from(small, 1024, tail_hasher);
+    ASSERT_TRUE(past_eof.has_value());
+    EXPECT_EQ(past_eof.value(),
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+}
+
 }  // namespace kcenon::file_transfer::test

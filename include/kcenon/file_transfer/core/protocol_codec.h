@@ -372,17 +372,23 @@ public:
     }
 };
 
-template<class T> auto decode(std::span<const uint8_t> data) -> result<T> {
+template<class T> auto decode_into(std::span<const uint8_t> data, T& value) -> result<void> {
     try {
         if (data.size() > max_payload_size) throw std::invalid_argument("FTS payload too large");
-        T value{};
         reader in{data};
         in(value);
         if (in.remaining()) throw std::invalid_argument("Trailing FTS payload bytes");
-        return value;
+        return {};
     } catch (const std::invalid_argument& e) {
         return unexpected{error{error_code::invalid_configuration, e.what()}};
     }
+}
+
+template<class T> auto decode(std::span<const uint8_t> data) -> result<T> {
+    T value{};
+    auto res = decode_into(data, value);
+    if (!res) return unexpected{res.error()};
+    return value;
 }
 
 template<class T> auto encode(message_type type, const T& message) -> result<std::vector<uint8_t>> {

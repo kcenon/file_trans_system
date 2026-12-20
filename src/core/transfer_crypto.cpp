@@ -15,6 +15,7 @@ namespace kcenon::file_transfer {
 namespace {
 auto unavailable() -> error { return {error_code::invalid_configuration, "Transfer encryption requires crypto support and a configured key"}; }
 
+#ifdef FILE_TRANS_ENABLE_ENCRYPTION
 template<class T>
 void write_be(std::byte* dst, T value) noexcept {
     using U = std::make_unsigned_t<T>;
@@ -36,6 +37,7 @@ auto chunk_aad(const chunk& data) -> std::array<std::byte, 45> {
     bytes[44] = static_cast<std::byte>(static_cast<uint8_t>(h.flags));
     return bytes;
 }
+#endif
 }
 struct transfer_crypto::impl {
 #ifdef FILE_TRANS_ENABLE_ENCRYPTION

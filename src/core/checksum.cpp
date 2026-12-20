@@ -25,7 +25,7 @@ namespace {
 constexpr uint32_t CRC32_POLYNOMIAL = 0xEDB88320;
 
 // Generate slice-by-8 CRC32 lookup tables at compile time
-constexpr auto generate_crc32_tables() -> std::array<std::array<uint32_t, 256>, 8> {
+consteval auto generate_crc32_tables() -> std::array<std::array<uint32_t, 256>, 8> {
     std::array<std::array<uint32_t, 256>, 8> tables{};
 
     for (uint32_t i = 0; i < 256; ++i) {
@@ -64,6 +64,7 @@ auto hash_to_hex(const std::array<uint8_t, 32>& hash) -> std::string {
     return out;
 }
 
+#ifndef FILE_TRANS_HAS_OPENSSL
 // Portable SHA-256 fallback constants and transform
 constexpr std::array<uint32_t, 64> SHA256_K = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
@@ -212,6 +213,7 @@ struct scalar_sha256_state {
         return hash;
     }
 };
+#endif
 
 constexpr std::size_t kFileReadBufferSize = 256 * 1024;
 
@@ -392,12 +394,14 @@ auto checksum::sha256(std::span<const std::byte> data) -> std::string {
     if (EVP_Digest(data.data(), data.size(), hash.data(), &out_len, EVP_sha256(), nullptr) == 1) {
         return hash_to_hex(hash);
     }
-#endif
+    return {};
+#else
     scalar_sha256_state scalar;
     if (!data.empty()) {
         scalar.update(reinterpret_cast<const uint8_t*>(data.data()), data.size());
     }
     return hash_to_hex(scalar.finalize_bytes());
+#endif
 }
 
 }  // namespace kcenon::file_transfer

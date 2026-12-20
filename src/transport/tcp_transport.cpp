@@ -6,12 +6,14 @@
 #include "kcenon/file_transfer/transport/tcp_transport.h"
 #include "kcenon/file_transfer/core/logging.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <queue>
 #include <thread>
 
 #include <kcenon/network/core/messaging_client.h>
+#include <kcenon/network/observability.h>
 
 namespace kcenon::file_transfer {
 
@@ -41,11 +43,13 @@ struct tcp_transport::impl {
     std::condition_variable receive_cv;
     std::queue<std::vector<std::byte>> receive_queue;
 
+    kcenon::network::runtime_metrics network_metrics;
+    std::atomic<std::uint64_t> queued_bytes{0};
     std::shared_ptr<kcenon::network::core::messaging_client> network_client;
 
     explicit impl(tcp_transport_config cfg) : config(std::move(cfg)) {
         network_client = std::make_shared<kcenon::network::core::messaging_client>(
-            "tcp_transport");
+            "tcp_transport", &network_metrics);
     }
 
     void set_state(transport_state new_state) {
@@ -147,6 +151,9 @@ auto tcp_transport::connect_cancellable(const endpoint& remote, std::chrono::mil
     conn_result.remote_port = remote.port;
 
     { std::lock_guard lock(impl_->connect_mutex); impl_->connected = false; impl_->connect_error.clear(); }
+    impl_->queued_bytes.store(
+        impl_->network_metrics.bytes_sent.load(std::memory_order_acquire),
+        std::memory_order_release);
     impl_->network_client->set_connected_callback([this] {
         std::lock_guard lock(impl_->connect_mutex); impl_->connected = true; impl_->connect_cv.notify_all();
     });
@@ -230,6 +237,17 @@ auto tcp_transport::disconnect() -> result<void> {
     FT_LOG_INFO(log_category::transfer, "TCP transport disconnecting");
     impl_->set_state(transport_state::disconnecting);
 
+    // Wait briefly for asynchronous packets already handed to network_client
+    // (such as trailing chunk_ack / download_ack frames) to be written to the
+    // socket before stop_client() cancels the event loop and clears its queue.
+    const auto target_sent = impl_->queued_bytes.load(std::memory_order_acquire);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    while (impl_->network_client->is_connected() &&
+           impl_->network_metrics.bytes_sent.load(std::memory_order_acquire) < target_sent &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+
     auto result = impl_->network_client->stop_client();
     if (result.is_err()) {
         impl_->increment_errors();
@@ -280,6 +298,7 @@ auto tcp_transport::send(
             "Send failed: " + result.error().message}};
     }
 
+    impl_->queued_bytes.fetch_add(data.size(), std::memory_order_release);
     impl_->update_send_stats(data.size());
 
     if (options.on_progress) {

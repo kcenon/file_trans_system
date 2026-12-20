@@ -687,6 +687,15 @@ TEST_F(ChunkAssemblerTest, ProcessVerifiedChunkAndCrossDeviceCommitFallback) {
         std::string contents((std::istreambuf_iterator<char>(in)), {});
         EXPECT_EQ(contents, "new-cross-device-payload");
     }
+
+    // Exercise sync_file, sync_directory, and missing-source commit_file errors.
+    EXPECT_TRUE(sync_file(dest_file).has_value());
+    EXPECT_TRUE(sync_directory(output_dir_).has_value());
+    auto missing_commit = commit_file(test_dir_ / "missing_src.tmp", output_dir_ / "unused.bin", true);
+    EXPECT_FALSE(missing_commit.has_value());
+    auto missing_sync = sync_file(test_dir_ / "missing_sync.tmp");
+    EXPECT_FALSE(missing_sync.has_value());
+    EXPECT_EQ(missing_sync.error().code, error_code::file_write_error);
 }
 
 }  // namespace kcenon::file_transfer::test

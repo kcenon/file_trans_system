@@ -317,6 +317,14 @@ TEST(WireCodecProtocolTest, ConstEncodeDecodeFrameViewAndStreamDecoderFeedEach) 
     auto view = wire::decode_frame_view(encoded_chunk.value());
     ASSERT_TRUE(view);
     EXPECT_EQ(view.value().type, message_type::chunk_data);
+    chunk reused_chunk;
+    reused_chunk.data.reserve(4096);
+    const auto* pre_alloc = reused_chunk.data.data();
+    ASSERT_TRUE(wire::decode_into(view.value().payload, reused_chunk));
+    EXPECT_EQ(reused_chunk.header.chunk_index, 7ULL);
+    EXPECT_EQ(reused_chunk.data, original.data);
+    EXPECT_EQ(reused_chunk.data.data(), pre_alloc);
+
     auto decoded_chunk = wire::decode<chunk>(view.value().payload);
     ASSERT_TRUE(decoded_chunk);
     EXPECT_EQ(decoded_chunk.value().header.chunk_index, 7ULL);

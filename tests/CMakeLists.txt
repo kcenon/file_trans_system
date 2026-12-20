@@ -55,6 +55,7 @@ set(UNIT_TEST_SOURCES
     unit/core/test_chunk_splitter.cpp
     unit/core/test_chunk_assembler.cpp
     unit/core/test_core_types.cpp
+    unit/core/test_random_access_file.cpp
     unit/core/test_resume_handler.cpp
     unit/core/test_bandwidth_limiter.cpp
     unit/core/test_logging.cpp

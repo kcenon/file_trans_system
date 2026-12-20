@@ -14,9 +14,6 @@
 #include "kcenon/file_transfer/server/storage_manager.h"
 #include "../core/random_access_file.h"
 #include <kcenon/file_transfer/transport/transfer_listener.h>
-#include <kcenon/thread/core/job_queue.h>
-#include <kcenon/thread/core/thread_pool.h>
-#include <kcenon/thread/core/thread_worker.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -27,6 +24,7 @@
 #include <optional>
 #include <set>
 #include <stop_token>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -59,14 +57,65 @@ struct server_callbacks {
     std::function<void(const transfer_progress&)> progress;
 };
 
-class runtime_job final : public kcenon::thread::job {
-    std::function<void()> fn_;
+class runtime_worker_pool {
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::deque<std::function<void()>> queue_;
+    std::vector<std::thread> workers_;
+    bool stopped_{true};
+
 public:
-    explicit runtime_job(std::function<void()> fn)
-        : kcenon::thread::job("server_runtime_job"), fn_(std::move(fn)) {}
-    [[nodiscard]] auto do_work() -> common::VoidResult override {
-        if (fn_) fn_();
-        return common::ok();
+    ~runtime_worker_pool() { stop(); }
+
+    void start(std::size_t thread_count) {
+        stop();
+        {
+            std::lock_guard lock(mutex_);
+            stopped_ = false;
+        }
+        workers_.reserve(thread_count);
+        for (std::size_t i = 0; i < thread_count; ++i) {
+            workers_.emplace_back([this] {
+                for (;;) {
+                    std::function<void()> fn;
+                    {
+                        std::unique_lock lock(mutex_);
+                        cv_.wait(lock, [&] { return stopped_ || !queue_.empty(); });
+                        if (stopped_) break;
+                        fn = std::move(queue_.front());
+                        queue_.pop_front();
+                    }
+                    if (fn) fn();
+                }
+            });
+        }
+    }
+
+    auto enqueue(std::function<void()> fn) -> bool {
+        {
+            std::lock_guard lock(mutex_);
+            if (stopped_) return false;
+            queue_.push_back(std::move(fn));
+        }
+        cv_.notify_one();
+        return true;
+    }
+
+    void stop() {
+        std::deque<std::function<void()>> discarded;
+        std::vector<std::thread> joined;
+        {
+            std::lock_guard lock(mutex_);
+            if (stopped_ && workers_.empty()) return;
+            stopped_ = true;
+            discarded.swap(queue_);
+            joined.swap(workers_);
+        }
+        cv_.notify_all();
+        for (auto& worker : joined) {
+            if (worker.joinable()) worker.join();
+        }
+        discarded.clear();
     }
 };
 
@@ -120,7 +169,7 @@ class server_runtime : public std::enable_shared_from_this<server_runtime> {
         std::vector<std::size_t> window_wire_bytes;
         std::map<uint64_t, ready_download_chunk> encoded_ready;
     };
-    static constexpr std::size_t max_peer_send_bytes = 768 * 1024;
+    static constexpr std::size_t max_peer_send_bytes = 896 * 1024;
     struct peer { std::weak_ptr<session> connection; client_info info; std::size_t in_flight_download_bytes{0}; };
     struct task { std::function<void()> run; std::size_t bytes; };
     server_config config_;
@@ -132,7 +181,7 @@ class server_runtime : public std::enable_shared_from_this<server_runtime> {
     std::map<transfer_id,uint64_t> retained_;
     pipeline_stats pipeline_stats_{};
     std::shared_ptr<pipeline_admission> admission_;
-    std::shared_ptr<thread::thread_pool> pool_;
+    std::unique_ptr<runtime_worker_pool> pool_;
     std::stop_source pipeline_stop_;
     std::map<session*, peer> peers_;
     std::map<transfer_id, operation> operations_;
@@ -379,7 +428,7 @@ class server_runtime : public std::enable_shared_from_this<server_runtime> {
         auto durable_file = op.durable_file;
         const bool is_resumable = op.checkpoint.has_value();
 
-        auto job = std::make_unique<runtime_job>(
+        const bool scheduled = pool_->enqueue(
             [weak, id, generation, compression, crypto = std::move(crypto),
              assembler_ptr, durable_file = std::move(durable_file),
              is_resumable, data = std::move(data), wire_size,
@@ -453,7 +502,7 @@ class server_runtime : public std::enable_shared_from_this<server_runtime> {
                 });
             });
 
-        if (!pool_->enqueue(std::move(job)).is_ok()) {
+        if (!scheduled) {
             throw std::invalid_argument("Failed to schedule upload chunk worker");
         }
     }
@@ -531,7 +580,7 @@ class server_runtime : public std::enable_shared_from_this<server_runtime> {
         auto crypto = op.crypto;
         auto read_file = op.read_file;
 
-        auto job = std::make_unique<runtime_job>(
+        const bool scheduled = pool_->enqueue(
             [weak, id, generation, chunk_index, offset, original_size, total_chunks,
              compression, crypto = std::move(crypto), read_file = std::move(read_file),
              token = std::move(token)]() mutable {
@@ -548,46 +597,49 @@ class server_runtime : public std::enable_shared_from_this<server_runtime> {
                 if (!read_file || !read_file->is_open()) {
                     failure = error{error_code::file_read_error, "Failed to read requested chunk"};
                 } else {
-                    chunk data;
-                    auto& h = data.header;
+                    thread_local chunk tl_chunk;
+                    tl_chunk.header = chunk_header{};
+                    auto& h = tl_chunk.header;
                     h.id = id;
                     h.chunk_index = chunk_index;
                     h.chunk_offset = offset;
                     h.original_size = original_size;
-                    data.data.resize(original_size);
-                    auto read_res = read_file->pread_exact(offset, data.data);
+                    if (tl_chunk.data.capacity() < original_size) {
+                        tl_chunk.data.reserve(original_size);
+                    }
+                    tl_chunk.data.resize(original_size);
+                    auto read_res = read_file->pread_exact(offset, tl_chunk.data);
                     if (!read_res) {
                         failure = error{error_code::file_read_error, "Failed to read requested chunk"};
                     } else {
-                        h.checksum = checksum::crc32(data.data);
+                        h.checksum = checksum::crc32(tl_chunk.data);
                         if (chunk_index == 0) h.flags |= chunk_flags::first_chunk;
                         if (chunk_index + 1 == total_chunks) h.flags |= chunk_flags::last_chunk;
                         if (compression != wire_compression_mode::none) {
                             thread_local compression_engine tl_compressor(compression_level::fast);
                             if (compression == wire_compression_mode::adaptive &&
-                                !tl_compressor.is_compressible(data.data)) {
-                                tl_compressor.record_skipped(data.data.size());
+                                !tl_compressor.is_compressible(tl_chunk.data)) {
+                                tl_compressor.record_skipped(tl_chunk.data.size());
                             } else {
-                                auto compressed = tl_compressor.compress(data.data);
-                                if (compressed && compressed.value().size() < data.data.size()) {
-                                    data.data = std::move(compressed.value());
+                                auto compressed = tl_compressor.compress(tl_chunk.data);
+                                if (compressed && compressed.value().size() < tl_chunk.data.size()) {
+                                    tl_chunk.data.assign(compressed.value().begin(), compressed.value().end());
                                     h.flags |= chunk_flags::compressed;
                                 }
                             }
                         }
-                        h.compressed_size = static_cast<uint32_t>(data.data.size());
+                        h.compressed_size = static_cast<uint32_t>(tl_chunk.data.size());
                         if (crypto) {
-                            auto encrypted = crypto->seal(data);
+                            auto encrypted = crypto->seal(tl_chunk);
                             if (!encrypted) failure = encrypted.error();
                         }
                         if (!failure) {
-                            wire_size = static_cast<uint32_t>(data.data.size());
-                            auto encoded = wire::encode(message_type::chunk_data, data);
+                            wire_size = static_cast<uint32_t>(tl_chunk.data.size());
+                            auto encoded = wire::encode(message_type::chunk_data, tl_chunk);
                             if (!encoded) failure = encoded.error();
                             else frame_bytes = std::move(encoded.value());
                         }
                     }
-                    data.data = {};
                 }
 
                 if (failure) {
@@ -603,7 +655,7 @@ class server_runtime : public std::enable_shared_from_this<server_runtime> {
                 });
             });
 
-        if (!pool_->enqueue(std::move(job)).is_ok()) {
+        if (!scheduled) {
             throw std::invalid_argument("Failed to schedule download chunk worker");
         }
     }
@@ -1329,14 +1381,8 @@ public:
         pipeline_stop_ = std::stop_source{};
         const auto hw = std::thread::hardware_concurrency();
         const std::size_t workers = std::clamp<std::size_t>(hw ? hw : 4, 4, 16);
-        pool_ = std::make_shared<thread::thread_pool>("server_runtime_pool");
-        for (std::size_t i = 0; i < workers; ++i) {
-            auto w = std::make_unique<thread::thread_worker>();
-            w->set_job_queue(pool_->get_job_queue());
-            (void)pool_->enqueue(std::move(w));
-        }
-        auto started = pool_->start();
-        if (!started.is_ok()) return unexpected{error{error_code::internal_error, "Failed to start runtime worker pool"}};
+        pool_ = std::make_unique<runtime_worker_pool>();
+        pool_->start(workers);
 
         accepting_work_.store(true, std::memory_order_release);
         stopping_ = false;
@@ -1455,8 +1501,7 @@ public:
         { std::lock_guard lock(queue_mutex_); stopping_ = true; queue_cv_.notify_all(); capacity_cv_.notify_all(); }
         if (worker_.joinable() && worker_.get_id() != std::this_thread::get_id()) worker_.join();
         if (pool_) {
-            (void)pool_->stop(true);
-            pool_->get_job_queue()->clear();
+            pool_->stop();
             pool_.reset();
         }
         if (admission_) {
