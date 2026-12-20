@@ -14,6 +14,29 @@ namespace kcenon::file_transfer::adapters {
 
 #if KCENON_WITH_COMMON_SYSTEM
 
+#if FILE_TRANSFER_USE_LOGGER_SYSTEM
+namespace {
+
+void apply_transfer_context(kcenon::logger::logger& target, const transfer_context& ctx) {
+    auto& ctx_store = target.context();
+    ctx_store.set("transfer_id", ctx.transfer_id);
+    if (!ctx.filename.empty()) {
+        ctx_store.set("filename", ctx.filename);
+    }
+    if (ctx.file_size) {
+        ctx_store.set("file_size", static_cast<int64_t>(*ctx.file_size));
+    }
+    if (ctx.client_id) {
+        ctx_store.set("client_id", *ctx.client_id);
+    }
+    if (ctx.server_address) {
+        ctx_store.set("server_address", *ctx.server_address);
+    }
+}
+
+} // namespace
+#endif
+
 // ============================================================================
 // Factory method
 // ============================================================================
@@ -189,19 +212,7 @@ common::VoidResult file_transfer_logger_adapter::log(
         // Apply transfer context before logging
         std::lock_guard<std::mutex> lock(context_mutex_);
         if (!current_context_.is_empty()) {
-            logger_->set_context("transfer_id", current_context_.transfer_id);
-            if (!current_context_.filename.empty()) {
-                logger_->set_context("filename", current_context_.filename);
-            }
-            if (current_context_.file_size) {
-                logger_->set_context("file_size", static_cast<int64_t>(*current_context_.file_size));
-            }
-            if (current_context_.client_id) {
-                logger_->set_context("client_id", *current_context_.client_id);
-            }
-            if (current_context_.server_address) {
-                logger_->set_context("server_address", *current_context_.server_address);
-            }
+            apply_transfer_context(*logger_, current_context_);
         }
 
         return logger_->log(level, message, loc);
@@ -291,19 +302,7 @@ void file_transfer_logger_adapter::set_transfer_context(const transfer_context& 
 
 #if FILE_TRANSFER_USE_LOGGER_SYSTEM
     if (logger_) {
-        logger_->set_context("transfer_id", ctx.transfer_id);
-        if (!ctx.filename.empty()) {
-            logger_->set_context("filename", ctx.filename);
-        }
-        if (ctx.file_size) {
-            logger_->set_context("file_size", static_cast<int64_t>(*ctx.file_size));
-        }
-        if (ctx.client_id) {
-            logger_->set_context("client_id", *ctx.client_id);
-        }
-        if (ctx.server_address) {
-            logger_->set_context("server_address", *ctx.server_address);
-        }
+        apply_transfer_context(*logger_, ctx);
     }
 #endif
 }
@@ -319,11 +318,12 @@ void file_transfer_logger_adapter::clear_transfer_context() {
 
 #if FILE_TRANSFER_USE_LOGGER_SYSTEM
     if (logger_) {
-        logger_->remove_context("transfer_id");
-        logger_->remove_context("filename");
-        logger_->remove_context("file_size");
-        logger_->remove_context("client_id");
-        logger_->remove_context("server_address");
+        auto& ctx_store = logger_->context();
+        ctx_store.remove("transfer_id");
+        ctx_store.remove("filename");
+        ctx_store.remove("file_size");
+        ctx_store.remove("client_id");
+        ctx_store.remove("server_address");
     }
 #endif
 }
@@ -341,27 +341,35 @@ bool file_transfer_logger_adapter::has_transfer_context() const {
 void file_transfer_logger_adapter::set_otel_context(
     const kcenon::logger::otlp::otel_context& ctx) {
     if (logger_) {
-        logger_->set_otel_context(ctx);
+        auto& ctx_store = logger_->context();
+        ctx_store.clear(kcenon::logger::context_category::otel);
+        ctx_store.set_otel(ctx);
     }
 }
 
 std::optional<kcenon::logger::otlp::otel_context>
 file_transfer_logger_adapter::get_otel_context() const {
-    if (logger_) {
-        return logger_->get_otel_context();
+    if (logger_ && has_otel_context()) {
+        const auto& ctx_store = logger_->context();
+        kcenon::logger::otlp::otel_context ctx;
+        ctx.trace_id = ctx_store.get_string("otel_trace_id");
+        ctx.span_id = ctx_store.get_string("otel_span_id");
+        ctx.trace_flags = ctx_store.get_string("otel_trace_flags");
+        ctx.trace_state = ctx_store.get_string("otel_trace_state");
+        return ctx;
     }
     return std::nullopt;
 }
 
 void file_transfer_logger_adapter::clear_otel_context() {
     if (logger_) {
-        logger_->clear_otel_context();
+        logger_->context().clear(kcenon::logger::context_category::otel);
     }
 }
 
 bool file_transfer_logger_adapter::has_otel_context() const {
     if (logger_) {
-        return logger_->has_otel_context();
+        return !logger_->context().keys(kcenon::logger::context_category::otel).empty();
     }
     return false;
 }

@@ -1285,15 +1285,12 @@ public:
         }
 
 #if FILE_TRANSFER_USE_LOGGER_SYSTEM
-        if (logger_) {
-            if (entry.source_file && entry.source_line && entry.function_name) {
-                logger_->log(to_logger_level(entry.level), json_str,
-                           entry.source_file->c_str(), *entry.source_line,
-                           entry.function_name->c_str());
-            } else {
-                logger_->log(to_logger_level(entry.level), json_str);
-            }
-        }
+        dispatch_to_logger(
+            entry.level,
+            json_str,
+            entry.source_file ? entry.source_file->c_str() : nullptr,
+            entry.source_line.value_or(0),
+            entry.function_name ? entry.function_name->c_str() : nullptr);
         // Also output to file if configured (logger_system handles console)
         if (destination == log_output_destination::file ||
             destination == log_output_destination::both) {
@@ -1316,6 +1313,27 @@ public:
     }
 
 private:
+#if FILE_TRANSFER_USE_LOGGER_SYSTEM
+    void dispatch_to_logger(log_level level,
+                            const std::string& message,
+                            const char* file,
+                            int line,
+                            const char* function) {
+        if (!logger_) {
+            return;
+        }
+        if (file && line > 0 && function) {
+            common::interfaces::log_entry common_entry(to_logger_level(level), message);
+            common_entry.file = file;
+            common_entry.line = line;
+            common_entry.function = function;
+            logger_->log(common_entry);
+        } else {
+            logger_->log(to_logger_level(level), message);
+        }
+    }
+#endif
+
     void log_json(log_level level,
                   std::string_view category,
                   std::string_view message,
@@ -1351,13 +1369,7 @@ private:
         }
 
 #if FILE_TRANSFER_USE_LOGGER_SYSTEM
-        if (logger_) {
-            if (file && line > 0 && function) {
-                logger_->log(to_logger_level(level), json_str, file, line, function);
-            } else {
-                logger_->log(to_logger_level(level), json_str);
-            }
-        }
+        dispatch_to_logger(level, json_str, file, line, function);
         // Also output to file if configured (logger_system handles console)
         if (destination == log_output_destination::file ||
             destination == log_output_destination::both) {
@@ -1381,11 +1393,7 @@ private:
 #if FILE_TRANSFER_USE_LOGGER_SYSTEM
         if (logger_) {
             std::string full_message = format_message(category, message, context, &masker);
-            if (file && line > 0 && function) {
-                logger_->log(to_logger_level(level), full_message, file, line, function);
-            } else {
-                logger_->log(to_logger_level(level), full_message);
-            }
+            dispatch_to_logger(level, full_message, file, line, function);
             // Also output to file if configured (logger_system handles console)
             if (destination == log_output_destination::file ||
                 destination == log_output_destination::both) {

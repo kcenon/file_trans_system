@@ -1,7 +1,7 @@
 ---
 doc_id: "FTS-PERF-001"
 doc_title: "File Transfer System Performance Baseline"
-doc_version: "1.0.0"
+doc_version: "1.1.0"
 doc_date: "2026-12-20"
 doc_status: "Released"
 project: "file_trans_system"
@@ -115,20 +115,50 @@ NFR-05 budget is `50,000,000` bytes for single-client idle RSS.
      exact-wait calculations driven by `bandwidth_limiter::calculate_wait_time()`
      and `std::stop_token` / transfer shutdown wakeups.
 
+## Post-Tier-4 Dependency Upgrade (`thread_system` P0-P3 + Final Tier 0-4 `main`) Re-measurement
+
+After upgrading `cmake/dependency-revisions.json` to the final Tier 0-4
+`origin/main` releases (`common_system` `31978e90`, `thread_system` `1e025c97`,
+`logger_system` `aa67751e`, `container_system` `6d315e3e`, and `network_system`
+`6cfb13a4`), refreshing `cmake/patches/logger-system-console-formatting.patch`,
+and migrating `logging.h` / `logger_adapter.cpp` to `logger_system v1.0.0` APIs,
+all 27 smoke benchmark runs passed verification on the same Apple M1 Release
+environment. Note that pre-optimization `origin/main` (`33836d4e`) references
+deprecated `logger_system` APIs removed in `aa67751e`, so baseline comparison
+below uses the pre-optimization `33836d4e` smoke capture from the same host.
+
+### Post-Tier-4 Smoke Results vs. Pre-Optimization Baseline
+
+| Benchmark Case | Baseline p50 Lat (ms) | Post-Tier-4 p50 Lat (ms) | Latency Speedup vs. Base | Post-Tier-4 p50 Tput (MB/s) | Post-Tier-4 Mean Tput (MB/s) | Server RSS p50 (MB) | Client Idle Max (MB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `BM_upload_1MB_1c_none` | 70.20 | 10.61 | 6.62x | 98.49 | 98.66 | 10.58 | 7.06 |
+| `BM_download_1MB_1c_none` | 32.67 | 9.15 | 3.57x | 96.04 | 105.29 | 11.11 | 7.06 |
+| `BM_upload_16MB_1c_none` | 859.20 | 57.52 | 14.94x | 278.24 | 284.96 | 10.65 | 7.09 |
+| `BM_download_16MB_1c_none` | 499.77 | 52.32 | 9.55x | 289.27 | 304.97 | 12.60 | 7.09 |
+| `BM_upload_1MB_4c_none` | 152.00 | 30.14 | 5.04x | 133.51 | 134.10 | 14.17 | 7.39 |
+| `BM_download_1MB_4c_none` | 58.27 | 22.95 | 2.54x | 176.59 | 185.65 | 14.01 | 7.36 |
+| `BM_download_4MB_4c_none_limit1MBps` | 3112.10 | 3034.17 | 1.03x | 5.53 | 5.53 | 14.96 | 7.36 |
+| `BM_upload_8MB_1c_adaptive` | 442.06 | 28.39 | 15.57x | 239.39 | 267.42 | 11.96 | 7.08 |
+| `BM_download_8MB_1c_adaptive` | 165.59 | 25.79 | 6.42x | 322.13 | 323.72 | 12.57 | 7.08 |
+
 ## Verification Status
 
-All automated unit, integration, process-restart resume, and sanitizer suites
-passed after the final code edit:
+All automated unit, integration, quick-start, process-restart resume, and
+sanitizer suites passed after the final code edit against the upgraded Tier 0-4
+dependencies:
 
-- **Release (`FILE_TRANS_ENABLE_ENCRYPTION=ON`)**: 1106/1106 unit tests, 171/171
-  integration tests, `ProcessRestartResume` passed (`exit_code: 0`).
-- **Release (`FILE_TRANS_ENABLE_ENCRYPTION=OFF`)**: 860/860 unit tests, 149/149
-  integration tests, `ProcessRestartResume` passed (`exit_code: 0`).
+- **Release (`FILE_TRANS_ENABLE_ENCRYPTION=ON`, examples enabled)**: 1110/1110
+  unit tests, 171/171 integration tests, `ProcessRestartResume` (`exit_code: 0`),
+  and `tools/check_quick_start.py` verified (`exit_code: 0`).
+- **Release (`FILE_TRANS_ENABLE_ENCRYPTION=OFF`)**: 864/864 unit tests, 149/149
+  integration tests, and `ProcessRestartResume` passed (`exit_code: 0`).
 - **ASan + UBSan (`Debug`, `ASAN_OPTIONS=detect_leaks=0:halt_on_error=1`, `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`)**:
-  1106/1106 unit tests, 171/171 integration tests, `ProcessRestartResume` passed (`exit_code: 0`).
+  1110/1110 unit tests, 171/171 integration tests, and `ProcessRestartResume`
+  passed (`exit_code: 0`).
 - **TSan (`Debug`, `TSAN_OPTIONS=halt_on_error=1`)**:
-  1106/1106 unit tests, 171/171 integration tests, `ProcessRestartResume` passed
-  with 0 ThreadSanitizer warnings (`exit_code: 0`).
+  1110/1110 unit tests, 171/171 integration tests, `ProcessRestartResume`
+  (`exit_code: 0`), and `DownloadControlTest.*:ConcurrentConnectionTest.*:ConcurrentStressTest.*`
+  x3 repeat passed with 0 ThreadSanitizer warnings.
 
 ## Reproduction
 
@@ -138,3 +168,10 @@ python3 tools/build_transfer_benchmarks.py --build build-release --dependency-bu
 python3 tools/run_transfer_benchmarks.py --build build-release --profile smoke \
   --warmups 1 --repeats 2 --artifacts artifacts/smoke
 ```
+
+## Historical Changes
+
+| Version | Date | Summary |
+| --- | --- | --- |
+| 1.0.0 | 2026-12-20 | Initial loopback baseline covering issues #207, #208, and #209 |
+| 1.1.0 | 2026-12-20 | Post-Tier-4 dependency upgrade re-measurement and verification (`thread_system` P0-P3 + final Tier 0-4 `main` pins) |

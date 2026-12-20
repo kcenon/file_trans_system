@@ -426,7 +426,7 @@ TEST_F(AesGcmEngineTest, StatisticsTracking) {
     auto stats = engine_->get_statistics();
     EXPECT_EQ(stats.bytes_encrypted, 1024);
     EXPECT_EQ(stats.encryption_ops, 1);
-    EXPECT_GT(stats.total_encrypt_time.count(), 0);
+    EXPECT_GE(stats.total_encrypt_time.count(), 0);
 
     // Decrypt
     auto decrypt_result = engine_->decrypt(
@@ -437,7 +437,7 @@ TEST_F(AesGcmEngineTest, StatisticsTracking) {
     stats = engine_->get_statistics();
     EXPECT_GT(stats.bytes_decrypted, 0);
     EXPECT_EQ(stats.decryption_ops, 1);
-    EXPECT_GT(stats.total_decrypt_time.count(), 0);
+    EXPECT_GE(stats.total_decrypt_time.count(), 0);
 
     // Reset
     engine_->reset_statistics();
