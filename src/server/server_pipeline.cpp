@@ -21,6 +21,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <stop_token>
 #include <thread>
 #include <limits>
 #include <vector>
@@ -44,6 +45,9 @@ struct server_pipeline::impl {
     // Bandwidth limiters
     std::unique_ptr<bandwidth_limiter> send_limiter;
     std::unique_ptr<bandwidth_limiter> recv_limiter;
+
+    // Stop source for interrupting active throttles cleanly
+    std::stop_source pipeline_stop;
 
     // Worker ID counter for round-robin assignment
     std::atomic<std::size_t> next_worker_id{0};
@@ -97,6 +101,7 @@ struct server_pipeline::impl {
 
     ~impl() {
         accepting = false;
+        pipeline_stop.request_stop();
         admission->close();
         running = false;
         if (thread_pool) {
@@ -108,6 +113,8 @@ struct server_pipeline::impl {
     }
 
     auto start() -> common::VoidResult {
+        pipeline_stop = std::stop_source{};
+        context->stop_token = pipeline_stop.get_token();
         auto started = thread_pool->start();
         if (started.is_ok()) { admission->open(); accepting = true; }
         return started;
@@ -115,6 +122,7 @@ struct server_pipeline::impl {
 
     auto stop(bool wait_for_completion) -> void {
         accepting = false;
+        pipeline_stop.request_stop();
         admission->close(); // Wake blocked producers before waiting for workers.
         if (wait_for_completion) admission->drain();
         running = false;
@@ -187,6 +195,16 @@ pipeline_chunk::pipeline_chunk(const chunk& c)
     : id(c.header.id)
     , chunk_index(c.header.chunk_index)
     , data(c.data)
+    , checksum(c.header.checksum)
+    , is_compressed(c.is_compressed())
+    , original_size(c.header.original_size)
+    , is_encrypted(kcenon::file_transfer::is_encrypted(c.header.flags))
+    , enc_metadata(nullptr) {}
+
+pipeline_chunk::pipeline_chunk(chunk&& c) noexcept
+    : id(c.header.id)
+    , chunk_index(c.header.chunk_index)
+    , data(std::move(c.data))
     , checksum(c.header.checksum)
     , is_compressed(c.is_compressed())
     , original_size(c.header.original_size)
@@ -341,16 +359,18 @@ auto server_pipeline::submit_upload_chunk(pipeline_chunk data,
     auto admitted = impl_->reserve(data.id, largest, timeout, cancellation);
     if (!admitted) return unexpected{admitted.error()};
     data.admission_ = std::move(admitted.value());
-    auto remaining = data.data.size();
-    while (remaining && impl_->recv_limiter && impl_->recv_limiter->is_enabled()) {
-        if (cancellation.stop_requested() || !impl_->admission->accepting())
-            return unexpected{error{error_code::invalid_state_transition, "Pipeline submission interrupted"}};
-        auto step = std::min(remaining, std::max<std::size_t>(1, impl_->recv_limiter->bucket_capacity()));
-        if (impl_->recv_limiter->try_acquire(step)) remaining -= step;
-        else {
-            if (std::chrono::steady_clock::now() >= deadline)
-                return unexpected{error{error_code::transfer_timeout, "Pipeline bandwidth wait timed out"}};
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    if (impl_->recv_limiter && impl_->recv_limiter->is_enabled() && !data.data.empty()) {
+        std::stop_source combined_stop;
+        std::stop_callback caller_cb(cancellation, [&] { combined_stop.request_stop(); });
+        std::stop_callback pipeline_cb(impl_->pipeline_stop.get_token(), [&] { combined_stop.request_stop(); });
+        if (!impl_->admission->accepting()) {
+            combined_stop.request_stop();
+        }
+        if (!impl_->recv_limiter->acquire_cancellable(data.data.size(), combined_stop.get_token(), deadline)) {
+            if (combined_stop.stop_requested() || !impl_->admission->accepting()) {
+                return unexpected{error{error_code::invalid_state_transition, "Pipeline submission interrupted"}};
+            }
+            return unexpected{error{error_code::transfer_timeout, "Pipeline bandwidth wait timed out"}};
         }
     }
     std::unique_ptr<pipeline_job_base> job;

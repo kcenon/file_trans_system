@@ -235,8 +235,9 @@ find_file_trans_dependencies()
 # OpenSSL Encryption Support
 ##################################################
 
+find_package(OpenSSL QUIET)
+
 if(FILE_TRANS_ENABLE_ENCRYPTION)
-    find_package(OpenSSL QUIET)
     if(OpenSSL_FOUND)
         message(STATUS "OpenSSL encryption enabled")
         message(STATUS "  OpenSSL version: ${OPENSSL_VERSION}")
@@ -375,9 +376,13 @@ endif()
 # OpenSSL encryption support (compile definitions and includes only)
 # Note: Actual library linking is done after network_system to ensure
 # proper symbol resolution order on Unix linkers (GCC's ld)
+if(OpenSSL_FOUND)
+    target_compile_definitions(FileTransSystem PRIVATE FILE_TRANS_HAS_OPENSSL)
+    target_include_directories(FileTransSystem PRIVATE ${OPENSSL_INCLUDE_DIR})
+endif()
+
 if(FILE_TRANS_ENABLE_ENCRYPTION AND OpenSSL_FOUND)
     target_compile_definitions(FileTransSystem PUBLIC FILE_TRANS_ENABLE_ENCRYPTION)
-    target_include_directories(FileTransSystem PRIVATE ${OPENSSL_INCLUDE_DIR})
 endif()
 
 # Ecosystem dependencies
@@ -430,6 +435,8 @@ if(KCENON_WITH_NETWORK_SYSTEM AND (NETWORK_SYSTEM_TARGET OR NETWORK_SYSTEM_INCLU
     if(OpenSSL_FOUND)
         target_link_libraries(FileTransSystem PUBLIC OpenSSL::SSL OpenSSL::Crypto)
     endif()
+elseif(OpenSSL_FOUND)
+    target_link_libraries(FileTransSystem PUBLIC OpenSSL::Crypto)
 endif()
 
 if(KCENON_WITH_CONTAINER_SYSTEM AND CONTAINER_SYSTEM_INCLUDE_DIR)

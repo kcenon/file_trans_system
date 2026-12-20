@@ -5,7 +5,10 @@
 #include "types.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <concepts>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
@@ -17,62 +20,82 @@ namespace kcenon::file_transfer::wire {
 inline constexpr std::size_t max_payload_size = 16 * 1024 * 1024;
 
 #define FT_FIELDS(Type, ...) \
-    template<class Archive> void fields(Archive& a, Type& v) { a(__VA_ARGS__); }
+    template<class Archive, class Self> \
+    requires std::same_as<std::remove_const_t<Self>, Type> \
+    void fields(Archive& a, Self& v) { a(__VA_ARGS__); }
 FT_FIELDS(protocol_version, v.major, v.minor, v.patch, v.build)
 FT_FIELDS(msg_connect, v.version, v.capabilities, v.client_id)
 FT_FIELDS(msg_connect_ack, v.version, v.capabilities, v.session_id,
           v.max_chunk_size, v.max_file_size, v.server_name)
 FT_FIELDS(msg_heartbeat, v.timestamp, v.sequence)
 FT_FIELDS(msg_disconnect, v.reason_code, v.message)
-template<class Archive> void fields(Archive& a, msg_upload_request& v) {
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, msg_upload_request>
+void fields(Archive& a, Self& v) {
     a(v.transfer_id, v.filename, v.file_size, v.sha256_hash, v.compression, v.encryption, v.options, v.resume_from);
     if (v.encryption != wire_encryption_algorithm::none) a(v.encryption_salt, v.auth_tag);
     if constexpr (Archive::reading) { if(a.remaining()) a(v.resumable, v.resuming, v.resume_chunk_size, v.resume_hash); }
     else if(v.resumable) a(v.resumable, v.resuming, v.resume_chunk_size, v.resume_hash);
 }
-template<class Archive> void fields(Archive& a, msg_upload_accept& v) {
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, msg_upload_accept>
+void fields(Archive& a, Self& v) {
     a(v.transfer_id, v.compression, v.encryption, v.chunk_size, v.resume_offset);
     if (v.encryption != wire_encryption_algorithm::none) a(v.encryption_salt, v.auth_tag);
     if constexpr (Archive::reading) { if(a.remaining()) a(v.resumable); }
     else if(v.resumable) a(v.resumable);
 }
 FT_FIELDS(msg_upload_reject, v.transfer_id, v.reason_code, v.message)
-template<class Archive> void fields(Archive& a, msg_upload_complete& v) {
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, msg_upload_complete>
+void fields(Archive& a, Self& v) {
     a(v.transfer_id, v.total_chunks, v.bytes_sent, v.bytes_on_wire);
     if constexpr (Archive::reading) { if (a.remaining()) a(v.auth_tag); }
     else if (std::any_of(v.auth_tag.begin(), v.auth_tag.end(), [](auto b) { return b != 0; })) a(v.auth_tag);
 }
-template<class Archive> void fields(Archive& a, msg_upload_ack& v) {
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, msg_upload_ack>
+void fields(Archive& a, Self& v) {
     a(v.transfer_id, v.verified, v.stored_path);
     if constexpr (Archive::reading) { if (a.remaining()) a(v.auth_tag); }
     else if (std::any_of(v.auth_tag.begin(), v.auth_tag.end(), [](auto b) { return b != 0; })) a(v.auth_tag);
 }
-template<class Archive> void fields(Archive& a, msg_download_request& v) {
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, msg_download_request>
+void fields(Archive& a, Self& v) {
     a(v.transfer_id, v.filename, v.compression, v.encryption, v.resume_from);
     if (v.encryption != wire_encryption_algorithm::none) a(v.encryption_salt, v.auth_tag);
     if constexpr (Archive::reading) { if(a.remaining()) a(v.resumable, v.resuming, v.resume_chunk_size, v.resume_hash); }
     else if(v.resumable) a(v.resumable, v.resuming, v.resume_chunk_size, v.resume_hash);
 }
-template<class Archive> void fields(Archive& a, msg_download_accept& v) {
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, msg_download_accept>
+void fields(Archive& a, Self& v) {
     a(v.transfer_id, v.file_size, v.sha256_hash, v.compression, v.encryption, v.chunk_size, v.total_chunks, v.resume_offset, v.modified_time);
     if (v.encryption != wire_encryption_algorithm::none) a(v.encryption_salt, v.auth_tag);
     if constexpr (Archive::reading) { if(a.remaining()) a(v.resumable); }
     else if(v.resumable) a(v.resumable);
 }
 FT_FIELDS(msg_download_reject, v.transfer_id, v.reason_code, v.message)
-template<class Archive> void fields(Archive& a, msg_download_complete& v) {
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, msg_download_complete>
+void fields(Archive& a, Self& v) {
     a(v.transfer_id, v.total_chunks, v.bytes_sent, v.bytes_on_wire);
     if constexpr (Archive::reading) { if (a.remaining()) a(v.auth_tag); }
     else if (std::any_of(v.auth_tag.begin(), v.auth_tag.end(), [](auto b) { return b != 0; })) a(v.auth_tag);
 }
-template<class Archive> void fields(Archive& a, msg_download_ack& v) {
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, msg_download_ack>
+void fields(Archive& a, Self& v) {
     a(v.transfer_id, v.verified, v.bytes_received);
     if constexpr (Archive::reading) { if (a.remaining()) a(v.auth_tag); }
     else if (std::any_of(v.auth_tag.begin(), v.auth_tag.end(), [](auto b) { return b != 0; })) a(v.auth_tag);
 }
 FT_FIELDS(msg_list_request, v.request_id, v.pattern, v.offset, v.limit, v.sort_by, v.sort_order)
 FT_FIELDS(file_entry, v.filename, v.file_size, v.sha256_hash, v.created_time, v.modified_time)
-template<class Archive> void fields(Archive& a, msg_chunk_ack& v) {
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, msg_chunk_ack>
+void fields(Archive& a, Self& v) {
     a(v.transfer_id, v.chunk_index);
     if constexpr (Archive::reading) { if (a.remaining()) a(v.auth_tag); }
     else if (std::any_of(v.auth_tag.begin(), v.auth_tag.end(), [](auto b) { return b != 0; })) a(v.auth_tag);
@@ -88,35 +111,54 @@ FT_FIELDS(msg_error, v.error_code, v.message, v.related_id)
 struct writer {
     static constexpr bool reading = false;
     std::vector<uint8_t> data;
+    std::size_t payload_offset = 0;
 
-    template<class... T> void operator()(T&... values) { (put(values), ...); }
-    template<class T> void put(T& value) {
+    template<class... T> void operator()(const T&... values) { (put(values), ...); }
+    template<class T> void put(const T& value) {
         if constexpr (std::is_enum_v<T>) {
             auto raw = static_cast<std::underlying_type_t<T>>(value);
             put(raw);
         } else if constexpr (std::is_integral_v<T>) {
             using U = std::make_unsigned_t<T>;
             auto raw = static_cast<U>(value);
-            for (std::size_t i = sizeof(T); i > 0; --i)
-                data.push_back(static_cast<uint8_t>(raw >> ((i - 1) * 8)));
+            if constexpr (sizeof(T) == 1) {
+                data.push_back(static_cast<uint8_t>(raw));
+            } else {
+                std::array<uint8_t, sizeof(T)> buf{};
+                for (std::size_t i = 0; i < sizeof(T); ++i)
+                    buf[i] = static_cast<uint8_t>(raw >> ((sizeof(T) - 1 - i) * 8));
+                data.insert(data.end(), buf.begin(), buf.end());
+            }
         } else {
             fields(*this, value);
         }
-        if (data.size() > max_payload_size) throw std::invalid_argument("FTS payload too large");
+        if (data.size() - payload_offset > max_payload_size) throw std::invalid_argument("FTS payload too large");
     }
-    template<class T, std::size_t N> void put(std::array<T, N>& values) {
-        for (auto& value : values) put(value);
+    template<class T, std::size_t N> void put(const std::array<T, N>& values) {
+        if constexpr (std::is_same_v<T, uint8_t>) {
+            if (N > max_payload_size - (data.size() - payload_offset))
+                throw std::invalid_argument("FTS payload too large");
+            data.insert(data.end(), values.data(), values.data() + N);
+        } else {
+            for (const auto& value : values) put(value);
+        }
     }
-    void put(std::string& value) {
+    void put(const std::string& value) {
         if (value.size() > UINT16_MAX) throw std::invalid_argument("FTS string too long");
         auto length = static_cast<uint16_t>(value.size());
         put(length);
-        data.insert(data.end(), value.begin(), value.end());
-    }
-    void raw(std::vector<std::byte>& bytes) {
-        if (bytes.size() > max_payload_size - data.size())
+        if (value.size() > max_payload_size - (data.size() - payload_offset))
             throw std::invalid_argument("FTS payload too large");
-        for (auto byte : bytes) data.push_back(std::to_integer<uint8_t>(byte));
+        const auto* ptr = reinterpret_cast<const uint8_t*>(value.data());
+        data.insert(data.end(), ptr, ptr + value.size());
+    }
+    void raw(const std::vector<std::byte>& bytes) {
+        if (bytes.size() > max_payload_size - (data.size() - payload_offset))
+            throw std::invalid_argument("FTS payload too large");
+        if (!bytes.empty()) {
+            const auto* ptr = reinterpret_cast<const uint8_t*>(bytes.data());
+            data.insert(data.end(), ptr, ptr + bytes.size());
+        }
     }
 };
 
@@ -145,7 +187,13 @@ struct reader {
         }
     }
     template<class T, std::size_t N> void get(std::array<T, N>& values) {
-        for (auto& value : values) get(value);
+        if constexpr (std::is_same_v<T, uint8_t>) {
+            require(N);
+            std::memcpy(values.data(), data.data() + position, N);
+            position += N;
+        } else {
+            for (auto& value : values) get(value);
+        }
     }
     void get(std::string& value) {
         uint16_t length{};
@@ -155,39 +203,61 @@ struct reader {
         position += length;
     }
     void raw(std::vector<std::byte>& bytes) {
-        bytes.resize(remaining());
-        for (auto& byte : bytes) byte = std::byte{data[position++]};
+        const auto len = remaining();
+        if (len == 0) {
+            bytes.clear();
+            return;
+        }
+        const auto* ptr = reinterpret_cast<const std::byte*>(data.data() + position);
+        bytes.assign(ptr, ptr + len);
+        position += len;
     }
 };
 
-template<class Archive> void fields(Archive& a, msg_list_response& v) {
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, msg_list_response>
+void fields(Archive& a, Self& v) {
+    uint32_t returned_count = 0;
     if constexpr (!Archive::reading) {
         if (v.entries.size() > UINT32_MAX) throw std::invalid_argument("Too many file entries");
-        v.returned_count = static_cast<uint32_t>(v.entries.size());
+        returned_count = static_cast<uint32_t>(v.entries.size());
     }
-    a(v.request_id, v.total_count, v.returned_count, v.has_more);
+    a(v.request_id, v.total_count, returned_count, v.has_more);
     if constexpr (Archive::reading) {
-        if (v.has_more > 1 || v.returned_count > v.total_count ||
-            v.returned_count > a.remaining() / file_entry::min_serialized_size)
+        if (v.has_more > 1 || returned_count > v.total_count ||
+            returned_count > a.remaining() / file_entry::min_serialized_size)
             throw std::invalid_argument("Invalid file-list count");
-        v.entries.resize(v.returned_count);
+        v.returned_count = returned_count;
+        v.entries.resize(returned_count);
     }
     for (auto& entry : v.entries) a(entry);
 }
 
-template<class Archive> void fields(Archive& a, chunk& v) {
-    auto& h = v.header;
-    a(h.id.bytes, h.chunk_index, h.chunk_offset, h.original_size,
-      h.compressed_size, h.checksum, h.flags);
-    for (auto& byte : h.reserved) a(byte);
-    a.raw(v.data);
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, chunk>
+void fields(Archive& a, Self& v) {
+    const auto& h = v.header;
+    if constexpr (Archive::reading) {
+        auto& mh = v.header;
+        a(mh.id.bytes, mh.chunk_index, mh.chunk_offset, mh.original_size,
+          mh.compressed_size, mh.checksum, mh.flags);
+        for (auto& byte : mh.reserved) a(byte);
+        a.raw(v.data);
+    } else {
+        a(h.id.bytes, h.chunk_index, h.chunk_offset, h.original_size,
+          h.compressed_size, h.checksum, h.flags);
+        for (const auto& byte : h.reserved) a(byte);
+        a.raw(v.data);
+    }
     if (h.compressed_size != v.data.size() ||
         (static_cast<uint8_t>(h.flags) & 0xf0) != 0 ||
         h.reserved[0] || h.reserved[1] || h.reserved[2])
         throw std::invalid_argument("Invalid chunk framing");
 }
 
-template<class Archive> void fields(Archive& a, msg_resume_response& v) {
+template<class Archive, class Self>
+requires std::same_as<std::remove_const_t<Self>, msg_resume_response>
+void fields(Archive& a, Self& v) {
     a(v.transfer_id, v.can_resume, v.resume_from_chunk, v.resume_from_offset);
     // The remaining payload is a sequence of big-endian missing chunk indices.
     if constexpr (Archive::reading) {
@@ -203,13 +273,18 @@ struct frame {
     std::vector<uint8_t> payload;
 };
 
+struct frame_view {
+    message_type type;
+    std::span<const uint8_t> payload;
+};
+
 inline auto checksum(std::span<const uint8_t> bytes) -> uint16_t {
-    uint16_t sum = 0;
-    for (auto byte : bytes) sum = static_cast<uint16_t>(sum + byte);
-    return sum;
+    uint32_t sum = 0;
+    for (auto byte : bytes) sum += byte;
+    return static_cast<uint16_t>(sum);
 }
 
-inline auto decode_frame(std::span<const uint8_t> data) -> result<frame> {
+inline auto decode_frame_view(std::span<const uint8_t> data) -> result<frame_view> {
     try {
         if (data.size() < frame_header::total_overhead ||
             data.size() > max_payload_size + frame_header::total_overhead)
@@ -226,10 +301,17 @@ inline auto decode_frame(std::span<const uint8_t> data) -> result<frame> {
         in(sum, echo);
         if (sum != checksum(data.first(data.size() - 4)) || echo != static_cast<uint16_t>(length))
             throw std::invalid_argument("Invalid FTS frame checksum");
-        return frame{type, {data.begin() + frame_header::size, data.end() - 4}};
+        return frame_view{type, data.subspan(frame_header::size, length)};
     } catch (const std::invalid_argument& e) {
         return unexpected{error{error_code::invalid_configuration, e.what()}};
     }
+}
+
+inline auto decode_frame(std::span<const uint8_t> data) -> result<frame> {
+    auto view = decode_frame_view(data);
+    if (!view) return unexpected{view.error()};
+    return frame{view.value().type,
+                 {view.value().payload.begin(), view.value().payload.end()}};
 }
 
 // TCP receive callbacks expose stream fragments, not application messages.
@@ -265,14 +347,20 @@ public:
             pending_.insert(pending_.end(), input.begin(), input.begin() + take);
             input = input.subspan(take);
             if (required > frame_header::size && pending_.size() == required) {
-                { auto decoded = decode_frame(pending_);
-                  if (!decoded) { pending_.clear(); return unexpected{decoded.error()}; } }
+                { auto valid = decode_frame_view(pending_);
+                  if (!valid) { pending_.clear(); return unexpected{valid.error()}; } }
                 auto frame = std::move(pending_); pending_ = {};
                 if (!consume(std::move(frame)))
                     return unexpected{error{error_code::connection_lost, "Frame admission closed"}};
             }
         }
         return {};
+    }
+    template<class Consumer>
+    auto feed_each(std::span<const std::byte> input, Consumer consume) -> result<void> {
+        static_assert(sizeof(std::byte) == sizeof(uint8_t) && alignof(std::byte) == alignof(uint8_t));
+        return feed_each(std::span<const uint8_t>(
+            reinterpret_cast<const uint8_t*>(input.data()), input.size()), std::move(consume));
     }
     auto feed(std::span<const uint8_t> input) -> result<std::vector<std::vector<uint8_t>>> {
         std::vector<std::vector<uint8_t>> frames;
@@ -299,14 +387,22 @@ template<class T> auto decode(std::span<const uint8_t> data) -> result<T> {
 
 template<class T> auto encode(message_type type, const T& message) -> result<std::vector<uint8_t>> {
     try {
-        auto value = message;
-        writer payload;
-        payload(value);
         writer out;
+        std::size_t reserve_hint = 128;
+        if constexpr (std::is_same_v<T, chunk>) {
+            reserve_hint = frame_header::total_overhead + chunk_header::size + message.data.size();
+        }
+        out.data.reserve(reserve_hint);
         uint32_t magic = protocol_magic;
-        auto size = static_cast<uint32_t>(payload.data.size());
-        out(magic, type, size);
-        out.data.insert(out.data.end(), payload.data.begin(), payload.data.end());
+        uint32_t placeholder_size = 0;
+        out(magic, type, placeholder_size);
+        out.payload_offset = frame_header::size;
+        out(message);
+        auto size = static_cast<uint32_t>(out.data.size() - frame_header::size);
+        out.data[5] = static_cast<uint8_t>(size >> 24);
+        out.data[6] = static_cast<uint8_t>(size >> 16);
+        out.data[7] = static_cast<uint8_t>(size >> 8);
+        out.data[8] = static_cast<uint8_t>(size);
         auto sum = checksum(out.data);
         auto echo = static_cast<uint16_t>(size);
         // Frame overhead is outside the payload limit.

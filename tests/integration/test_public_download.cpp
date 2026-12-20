@@ -166,4 +166,65 @@ TEST_P(InvalidDownloadTest, InvalidStreamNeverCommitsAFile) {
 }
 INSTANTIATE_TEST_SUITE_P(Protocol, InvalidDownloadTest,
     ::testing::Values("crc", "hash", "offset", "truncated", "duplicate", "before-metadata", "incomplete", "silent"));
+
+TEST_F(PublicDownloadTest, PipelinedDownloadWindowsAndThrottledUploadCancellation) {
+    const std::string name = "pipelined-2mb.bin";
+    const auto bytes = seed(name, 2 * 1024 * 1024, false);
+    const auto expected_sha = checksum::sha256(bytes);
+
+    for (std::size_t window : {std::size_t{1}, std::size_t{4}, std::size_t{16}}) {
+        auto srv = file_transfer_server::builder()
+            .with_storage_directory(root / "server")
+            .with_chunk_size(64 * 1024)
+            .with_pipeline_window(window)
+            .build();
+        ASSERT_TRUE(srv);
+        auto p = available_port();
+        ASSERT_TRUE(srv.value().start({"127.0.0.1", p}));
+
+        auto cli = file_transfer_client::builder()
+            .with_pipeline_window(window)
+            .with_compression(compression_mode::none)
+            .with_transfer_timeout(5s)
+            .build();
+        ASSERT_TRUE(cli);
+        ASSERT_TRUE(cli.value().connect({"127.0.0.1", p}));
+
+        const auto dest = root / ("dl-win-" + std::to_string(window) + ".bin");
+        auto dl = cli.value().download_file(name, dest);
+        ASSERT_TRUE(dl);
+        auto res = dl.value().wait_for(10s);
+        ASSERT_TRUE(res);
+        ASSERT_TRUE(res.value().success) << res.value().error_message.value_or("");
+        EXPECT_EQ(checksum::sha256_file(dest).value(), expected_sha);
+
+        ASSERT_TRUE(cli.value().disconnect());
+        ASSERT_TRUE(srv.value().stop());
+    }
+
+    // Throttled upload cancellation wakes immediately instead of blocking for refill.
+    const auto throttle_src = root / "throttled-upload.bin";
+    {
+        std::ofstream out(throttle_src, std::ios::binary);
+        std::vector<char> chunk_bytes(300000, 't');
+        out.write(chunk_bytes.data(), static_cast<std::streamsize>(chunk_bytes.size()));
+    }
+    auto limited_cli = file_transfer_client::builder()
+        .with_upload_bandwidth_limit(32768)
+        .with_compression(compression_mode::none)
+        .with_transfer_timeout(5s)
+        .build();
+    ASSERT_TRUE(limited_cli);
+    ASSERT_TRUE(limited_cli.value().connect({"127.0.0.1", port}));
+    auto up = limited_cli.value().upload_file(throttle_src, "throttled-remote.bin");
+    ASSERT_TRUE(up);
+    std::this_thread::sleep_for(50ms);
+    const auto cancel_start = std::chrono::steady_clock::now();
+    ASSERT_TRUE(up.value().cancel());
+    auto cancelled_res = up.value().wait_for(1s);
+    ASSERT_TRUE(cancelled_res);
+    EXPECT_FALSE(cancelled_res.value().success);
+    EXPECT_EQ(up.value().get_status(), transfer_status::cancelled);
+    EXPECT_LT(std::chrono::steady_clock::now() - cancel_start, 500ms);
+}
 } // namespace kcenon::file_transfer::test

@@ -18,10 +18,40 @@
 
 #include <kcenon/thread/core/error_handling.h>
 
+#include <array>
+#include <cstring>
 #include <fstream>
+#include <memory>
 #include <span>
+#include <stop_token>
 
 namespace kcenon::file_transfer {
+
+namespace {
+
+auto make_pipeline_chunk_aad(const pipeline_chunk& c) -> std::array<std::byte, 37> {
+    std::array<std::byte, 37> aad{};
+    std::size_t pos = 0;
+    std::memcpy(aad.data() + pos, c.id.bytes.data(), 16);
+    pos += 16;
+    auto write_u64 = [&](uint64_t v) {
+        for (int i = 7; i >= 0; --i) {
+            aad[pos++] = static_cast<std::byte>((v >> (i * 8)) & 0xFFU);
+        }
+    };
+    auto write_u32 = [&](uint32_t v) {
+        for (int i = 3; i >= 0; --i) {
+            aad[pos++] = static_cast<std::byte>((v >> (i * 8)) & 0xFFU);
+        }
+    };
+    write_u64(c.chunk_index);
+    write_u32(c.checksum);
+    write_u64(static_cast<uint64_t>(c.original_size));
+    aad[pos] = static_cast<std::byte>(c.is_compressed ? 1U : 0U);
+    return aad;
+}
+
+}  // namespace
 
 // ----------------------------------------------------------------------------
 // pipeline_job_base implementation
@@ -423,14 +453,17 @@ auto send_job::do_work() -> common::VoidResult {
                      std::to_string(chunk_.data.size()) + " bytes)");
 
     // Apply send bandwidth limit if configured
-    if (context_->send_limiter) {
-        auto remaining = chunk_.data.size();
-        while (remaining && context_->send_limiter->is_enabled()) {
-            if (is_cancelled() || !context_->is_running())
-                return thread::make_error_result(thread::error_code::operation_canceled, "Send interrupted");
-            auto step = std::min(remaining, std::max<std::size_t>(1, context_->send_limiter->bucket_capacity()));
-            if (context_->send_limiter->try_acquire(step)) remaining -= step;
-            else std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    if (context_->send_limiter && context_->send_limiter->is_enabled() && !chunk_.data.empty()) {
+        auto local_stop = std::make_shared<std::stop_source>();
+        cancellation_token_.register_callback([local_stop] { local_stop->request_stop(); });
+        std::stop_callback ctx_cb(context_->stop_token, [&] { local_stop->request_stop(); });
+        if (!context_->is_running()) {
+            local_stop->request_stop();
+        }
+        if (!context_->send_limiter->acquire_cancellable(chunk_.data.size(), local_stop->get_token()) ||
+            is_cancelled() || !context_->is_running()) {
+            return thread::make_error_result(
+                thread::error_code::operation_canceled, "Send interrupted");
         }
     }
 
@@ -473,10 +506,7 @@ auto encrypt_job::do_work() -> common::VoidResult {
 #ifdef FILE_TRANS_ENABLE_ENCRYPTION
     auto engine = context_->encryption_provider ? context_->encryption_provider(chunk_.id) : nullptr;
     if (!engine || !engine->has_key()) return fail("No valid encryption key for transfer");
-    auto size = static_cast<uint64_t>(chunk_.original_size);
-    auto compressed = static_cast<uint8_t>(chunk_.is_compressed);
-    wire::writer writer; writer(chunk_.id.bytes, chunk_.chunk_index, chunk_.checksum, size, compressed);
-    std::vector<std::byte> aad; for (auto b : writer.data) aad.push_back(std::byte{b});
+    auto aad = make_pipeline_chunk_aad(chunk_);
     auto transformed = engine->encrypt(chunk_.data, aad);
     if (!transformed) return fail(transformed.error().message);
     chunk_.data = std::move(transformed.value().ciphertext);
@@ -519,12 +549,10 @@ auto decrypt_job::do_work() -> common::VoidResult {
 #ifdef FILE_TRANS_ENABLE_ENCRYPTION
     auto engine = context_->encryption_provider ? context_->encryption_provider(chunk_.id) : nullptr;
     if (!engine || !engine->has_key()) return fail("No valid encryption key for transfer");
-    auto size = static_cast<uint64_t>(chunk_.original_size);
-    auto compressed = static_cast<uint8_t>(chunk_.is_compressed);
-    wire::writer writer; writer(chunk_.id.bytes, chunk_.chunk_index, chunk_.checksum, size, compressed);
-    std::vector<std::byte> aad; for (auto b : writer.data) aad.push_back(std::byte{b});
+    auto aad = make_pipeline_chunk_aad(chunk_);
     if (!chunk_.is_encrypted || !chunk_.enc_metadata) return fail("Missing encrypted chunk metadata");
-    auto metadata = *chunk_.enc_metadata; metadata.aad = aad;
+    auto metadata = *chunk_.enc_metadata;
+    metadata.aad.assign(aad.begin(), aad.end());
     auto transformed = engine->decrypt(chunk_.data, metadata);
     if (!transformed) return fail(transformed.error().message);
     chunk_.data = std::move(transformed.value().plaintext);

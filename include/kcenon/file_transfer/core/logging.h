@@ -905,6 +905,7 @@ public:
     void set_category_level(std::string_view category, log_level level) {
         std::lock_guard<std::mutex> lock(config_mutex_);
         category_levels_[std::string(category)] = level;
+        has_category_levels_.store(!category_levels_.empty(), std::memory_order_release);
     }
 
     /**
@@ -930,6 +931,7 @@ public:
     void clear_category_level(std::string_view category) {
         std::lock_guard<std::mutex> lock(config_mutex_);
         category_levels_.erase(std::string(category));
+        has_category_levels_.store(!category_levels_.empty(), std::memory_order_release);
     }
 
     /**
@@ -938,6 +940,7 @@ public:
     void clear_all_category_levels() {
         std::lock_guard<std::mutex> lock(config_mutex_);
         category_levels_.clear();
+        has_category_levels_.store(false, std::memory_order_release);
     }
 
     /**
@@ -1069,6 +1072,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(config_mutex_);
             category_levels_ = config.category_levels;
+            has_category_levels_.store(!category_levels_.empty(), std::memory_order_release);
             output_format_ = config.format;
             output_destination_ = config.destination;
             masker_.set_config(config.masking);
@@ -1184,6 +1188,9 @@ public:
      * Uses category-specific level if set, otherwise global level
      */
     [[nodiscard]] auto is_enabled_for(log_level level, std::string_view category) const -> bool {
+        if (!has_category_levels_.load(std::memory_order_acquire)) {
+            return static_cast<int>(level) >= static_cast<int>(min_level_.load(std::memory_order_relaxed));
+        }
         std::lock_guard<std::mutex> lock(config_mutex_);
         auto it = category_levels_.find(std::string(category));
         log_level effective_level = (it != category_levels_.end()) ? it->second : min_level_.load();
@@ -1563,6 +1570,7 @@ private:
 
     std::atomic<log_level> min_level_{log_level::info};
     std::atomic<bool> initialized_{false};
+    std::atomic<bool> has_category_levels_{false};
     log_callback callback_;
     json_log_callback json_callback_;
     std::mutex callback_mutex_;
@@ -1606,7 +1614,11 @@ inline file_transfer_logger& get_logger() {
  * Source location is automatically captured at the call site.
  */
 #define FT_LOG(level, category, message) \
-    kcenon::file_transfer::get_logger().log(level, category, message)
+    do { \
+        if (kcenon::file_transfer::get_logger().is_enabled_for((level), (category))) { \
+            kcenon::file_transfer::get_logger().log((level), (category), (message)); \
+        } \
+    } while (false)
 
 /**
  * @brief Log a message with transfer context at specified level
@@ -1614,7 +1626,11 @@ inline file_transfer_logger& get_logger() {
  * Source location is automatically captured at the call site.
  */
 #define FT_LOG_CTX(level, category, message, context) \
-    kcenon::file_transfer::get_logger().log(level, category, message, &(context))
+    do { \
+        if (kcenon::file_transfer::get_logger().is_enabled_for((level), (category))) { \
+            kcenon::file_transfer::get_logger().log((level), (category), (message), &(context)); \
+        } \
+    } while (false)
 
 // Level-specific convenience macros
 #define FT_LOG_TRACE(category, message) \

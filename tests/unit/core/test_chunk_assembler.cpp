@@ -8,6 +8,7 @@
 #include <kcenon/file_transfer/core/checksum.h>
 #include <kcenon/file_transfer/core/chunk_assembler.h>
 #include <kcenon/file_transfer/core/chunk_splitter.h>
+#include <kcenon/file_transfer/core/file_commit.h>
 
 #include <algorithm>
 #include <cstring>
@@ -631,6 +632,61 @@ TEST_F(ChunkAssemblerTest, MoveAssign) {
     assembler2 = std::move(assembler1);
 
     EXPECT_TRUE(assembler2.has_session(id));
+}
+
+TEST_F(ChunkAssemblerTest, ProcessVerifiedChunkAndCrossDeviceCommitFallback) {
+    chunk_assembler assembler(output_dir_);
+    auto id = transfer_id::generate();
+
+    std::vector<std::byte> part0(64 * 1024, std::byte{0x11});
+    std::vector<std::byte> part1(64 * 1024, std::byte{0x22});
+    std::vector<std::byte> part2(1024, std::byte{0x33});
+    std::vector<std::byte> full;
+    full.insert(full.end(), part0.begin(), part0.end());
+    full.insert(full.end(), part1.begin(), part1.end());
+    full.insert(full.end(), part2.begin(), part2.end());
+    const auto expected_hash = checksum::sha256(full);
+
+    ASSERT_TRUE(assembler.start_session(id, "verified.bin", full.size(), 3).has_value());
+    // Feed chunk 0 first (incremental hasher advances), then chunk 2, then chunk 1 (tail fallback).
+    ASSERT_TRUE(assembler.process_verified_chunk(create_chunk(id, 0, 3, 0, part0, false)).has_value());
+    ASSERT_TRUE(assembler.process_verified_chunk(create_chunk(id, 2, 3, 2 * 64 * 1024, part2, true)).has_value());
+    ASSERT_TRUE(assembler.process_verified_chunk(create_chunk(id, 1, 3, 64 * 1024, part1, false)).has_value());
+
+    auto finalized = assembler.finalize(id, expected_hash);
+    ASSERT_TRUE(finalized.has_value());
+    EXPECT_EQ(read_file_content(finalized.value()), full);
+
+    // Exercise cross-device (EXDEV fallback) commit behavior cleanly.
+    const auto staged_src = test_dir_ / "exdev_src.tmp";
+    const auto dest_file = output_dir_ / "exdev_dest.bin";
+    {
+        std::ofstream out(staged_src, std::ios::binary);
+        out << "new-cross-device-payload";
+    }
+    {
+        std::ofstream out(dest_file, std::ios::binary);
+        out << "existing-destination";
+    }
+
+    auto rejected = detail::commit_file_cross_device(staged_src, dest_file, false);
+    EXPECT_FALSE(rejected.has_value());
+    EXPECT_EQ(rejected.error().code, error_code::file_already_exists);
+    EXPECT_TRUE(std::filesystem::exists(staged_src));
+    {
+        std::ifstream in(dest_file, std::ios::binary);
+        std::string contents((std::istreambuf_iterator<char>(in)), {});
+        EXPECT_EQ(contents, "existing-destination");
+    }
+
+    auto committed = detail::commit_file_cross_device(staged_src, dest_file, true);
+    ASSERT_TRUE(committed.has_value());
+    EXPECT_FALSE(std::filesystem::exists(staged_src));
+    {
+        std::ifstream in(dest_file, std::ios::binary);
+        std::string contents((std::istreambuf_iterator<char>(in)), {});
+        EXPECT_EQ(contents, "new-cross-device-payload");
+    }
 }
 
 }  // namespace kcenon::file_transfer::test

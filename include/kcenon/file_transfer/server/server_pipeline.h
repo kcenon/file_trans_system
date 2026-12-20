@@ -149,6 +149,7 @@ public:
 
     pipeline_chunk() = default;
     explicit pipeline_chunk(const chunk& c);
+    explicit pipeline_chunk(chunk&& c) noexcept;
 
     // Copy constructor (deep copy of metadata)
     pipeline_chunk(const pipeline_chunk& other);

@@ -31,6 +31,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <stop_token>
 #include <vector>
 
 namespace kcenon::file_transfer {
@@ -81,6 +82,9 @@ struct pipeline_context {
 
     /// Running flag
     std::atomic<bool>* running = nullptr;
+
+    /// Pipeline stop token signaled on shutdown
+    std::stop_token stop_token;
 
     /// Bandwidth limiters
     bandwidth_limiter* send_limiter = nullptr;

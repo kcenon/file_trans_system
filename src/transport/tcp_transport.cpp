@@ -7,6 +7,7 @@
 #include "kcenon/file_transfer/core/logging.h"
 
 #include <condition_variable>
+#include <cstring>
 #include <queue>
 #include <thread>
 
@@ -162,9 +163,8 @@ auto tcp_transport::connect_cancellable(const endpoint& remote, std::chrono::mil
     // Setup receive callback for received data
     impl_->network_client->set_receive_callback(
         [this](const std::vector<std::uint8_t>& data) {
-            std::vector<std::byte> byte_data(data.size());
-            std::transform(data.begin(), data.end(), byte_data.begin(),
-                [](std::uint8_t b) { return std::byte{b}; });
+            const auto* src = reinterpret_cast<const std::byte*>(data.data());
+            std::vector<std::byte> byte_data(src, src + data.size());
 
             if (!impl_->config.event_delivery_only) {
                 std::lock_guard lock(impl_->receive_mutex);
@@ -176,7 +176,11 @@ auto tcp_transport::connect_cancellable(const endpoint& remote, std::chrono::mil
             if (impl_->event_callback) {
                 transport_event_data event_data;
                 event_data.event = transport_event::data_received;
-                event_data.data = byte_data;
+                if (impl_->config.event_delivery_only) {
+                    event_data.data = std::move(byte_data);
+                } else {
+                    event_data.data = byte_data;
+                }
                 impl_->event_callback(event_data);
             }
         });
@@ -265,10 +269,9 @@ auto tcp_transport::send(
         return 0;
     }
 
-    // Convert to uint8_t vector
-    std::vector<std::uint8_t> send_data(data.size());
-    std::transform(data.begin(), data.end(), send_data.begin(),
-        [](std::byte b) { return static_cast<std::uint8_t>(b); });
+    // Convert to uint8_t vector without zero-fill
+    const auto* src = reinterpret_cast<const std::uint8_t*>(data.data());
+    std::vector<std::uint8_t> send_data(src, src + data.size());
 
     auto result = impl_->network_client->send_packet(std::move(send_data));
     if (result.is_err()) {
