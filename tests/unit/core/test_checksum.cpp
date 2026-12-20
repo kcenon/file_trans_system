@@ -303,4 +303,89 @@ TEST_F(ChecksumTest, SHA256_MatchesFileHash) {
     EXPECT_EQ(memory_hash, file_hash_result.value());
 }
 
+TEST_F(ChecksumTest, Sha256HasherIncrementalMatchesOneShotAndFile) {
+    std::vector<std::byte> payload(300 * 1024 + 17);
+    for (std::size_t i = 0; i < payload.size(); ++i) {
+        payload[i] = static_cast<std::byte>((i * 131 + 7) & 0xFFU);
+    }
+
+    const auto expected = checksum::sha256(payload);
+    auto path = create_test_file("incremental.bin", payload);
+
+    sha256_hasher hasher;
+    const std::array<std::size_t, 7> steps{0, 1, 7, 63, 64, 65, 131072};
+    std::size_t offset = 0;
+    std::size_t step_idx = 0;
+    while (offset < payload.size()) {
+        const std::size_t len = std::min(steps[step_idx % steps.size()], payload.size() - offset);
+        hasher.update(std::span<const std::byte>(payload.data() + offset, len));
+        offset += len;
+        ++step_idx;
+    }
+    EXPECT_EQ(hasher.finalize(), expected);
+
+    hasher.reset();
+    EXPECT_EQ(hasher.finalize(),
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+    hasher.reset();
+    hasher.update(std::span<const std::byte>(payload.data(), 128 * 1024));
+    auto tail_hash = checksum::sha256_file_from(path, 128 * 1024, hasher);
+    ASSERT_TRUE(tail_hash.has_value());
+    EXPECT_EQ(tail_hash.value(), expected);
+}
+
+TEST_F(ChecksumTest, SliceBy8CRC32UnalignedOffsetsAndLengths) {
+    std::vector<std::byte> buffer(4096 + 32);
+    for (std::size_t i = 0; i < buffer.size(); ++i) {
+        buffer[i] = static_cast<std::byte>((i * 29 + 3) & 0xFFU);
+    }
+
+    auto reference_crc = [](std::span<const std::byte> data) -> uint32_t {
+        uint32_t crc = 0xFFFFFFFFU;
+        for (std::byte b : data) {
+            crc ^= std::to_integer<uint32_t>(b);
+            for (int bit = 0; bit < 8; ++bit) {
+                crc = (crc & 1U) ? ((crc >> 1) ^ 0xEDB88320U) : (crc >> 1);
+            }
+        }
+        return crc ^ 0xFFFFFFFFU;
+    };
+
+    for (std::size_t off : {std::size_t{0}, std::size_t{1}, std::size_t{3}, std::size_t{7}}) {
+        for (std::size_t len : {std::size_t{0}, std::size_t{1}, std::size_t{7}, std::size_t{8},
+                                std::size_t{9}, std::size_t{31}, std::size_t{511}, std::size_t{4096}}) {
+            auto span = std::span<const std::byte>(buffer.data() + off, len);
+            EXPECT_EQ(checksum::crc32(span), reference_crc(span))
+                << "offset=" << off << " len=" << len;
+        }
+    }
+}
+
+TEST_F(ChecksumTest, Sha256HasherMoveResetAndFileFromErrorPaths) {
+    EXPECT_EQ(checksum::sha256(std::span<const std::byte>{}),
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+    sha256_hasher h1;
+    const std::string part = "abc";
+    h1.update(std::as_bytes(std::span{part.data(), part.size()}));
+    sha256_hasher h2(std::move(h1));
+    EXPECT_TRUE(h1.finalize_bytes() == (std::array<uint8_t, 32>{}));
+    h1.reset();
+    h1 = std::move(h2);
+    EXPECT_EQ(h1.finalize(), checksum::sha256(std::as_bytes(std::span{part.data(), part.size()})));
+
+    sha256_hasher missing_hasher;
+    auto missing = checksum::sha256_file_from(test_dir_ / "no_such_file.bin", 0, missing_hasher);
+    ASSERT_FALSE(missing.has_value());
+    EXPECT_EQ(missing.error().code, error_code::file_not_found);
+
+    auto small = create_test_file("small.bin", "hi");
+    sha256_hasher tail_hasher;
+    auto past_eof = checksum::sha256_file_from(small, 1024, tail_hasher);
+    ASSERT_TRUE(past_eof.has_value());
+    EXPECT_EQ(past_eof.value(),
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+}
+
 }  // namespace kcenon::file_transfer::test

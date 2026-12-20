@@ -6,6 +6,7 @@
 #include <kcenon/file_transfer/core/chunk_assembler.h>
 
 #include <kcenon/file_transfer/core/checksum.h>
+#include <kcenon/file_transfer/core/file_commit.h>
 
 #include <algorithm>
 #include <random>
@@ -15,13 +16,14 @@ namespace kcenon::file_transfer {
 namespace {
 
 auto generate_temp_filename() -> std::string {
-    static std::random_device rd;
-    static std::mt19937 gen(rd());
+    static std::mutex rng_mutex;
+    static std::mt19937 gen(std::random_device{}());
     static std::uniform_int_distribution<> dis(0, 15);
 
     constexpr char hex_chars[] = "0123456789abcdef";
     std::string result = ".tmp_";
 
+    std::lock_guard lock(rng_mutex);
     for (int i = 0; i < 16; ++i) {
         result += hex_chars[dis(gen)];
     }
@@ -53,12 +55,15 @@ chunk_assembler::~chunk_assembler() {
     // Clean up any incomplete transfers
     std::unique_lock lock(contexts_mutex_);
     for (auto& [id, ctx] : contexts_) {
-        if (ctx && ctx->file) {
-            ctx->file->close();
+        if (ctx) {
+            std::lock_guard ctx_lock(ctx->mutex);
+            ctx->cancelled = true;
+            if (ctx->file) {
+                ctx->file->close();
+            }
+            std::error_code ec;
+            std::filesystem::remove(ctx->temp_file_path, ec);
         }
-        // Remove temp files
-        std::error_code ec;
-        std::filesystem::remove(ctx->temp_file_path, ec);
     }
 }
 
@@ -75,7 +80,7 @@ auto chunk_assembler::start_session(
     }
 
     // Create new context
-    auto ctx = std::make_unique<assembly_context>();
+    auto ctx = std::make_shared<assembly_context>();
     ctx->filename = filename;
     ctx->file_size = file_size;
     ctx->total_chunks = total_chunks;
@@ -107,12 +112,28 @@ auto chunk_assembler::start_session(
 }
 
 auto chunk_assembler::process_chunk(const chunk& c) -> result<void> {
-    auto* ctx = get_context(c.header.id);
+    return process_chunk_impl(c, true);
+}
+
+auto chunk_assembler::process_verified_chunk(const chunk& c) -> result<void> {
+    return process_chunk_impl(c, false);
+}
+
+auto chunk_assembler::process_chunk_impl(const chunk& c, bool verify_crc) -> result<void> {
+    auto ctx = get_context(c.header.id);
     if (!ctx) {
         return unexpected(error{error_code::not_initialized, "session not found"});
     }
 
+    // Verify CRC32 before taking per-session file lock so concurrent workers scale.
+    if (verify_crc && !verify_chunk_crc32(c)) {
+        return unexpected(error{error_code::chunk_checksum_error, "CRC32 verification failed"});
+    }
+
     std::lock_guard lock(ctx->mutex);
+    if (ctx->cancelled || !ctx->file || !ctx->file->is_open()) {
+        return unexpected(error{error_code::not_initialized, "session not found"});
+    }
 
     // Validate chunk index
     if (c.header.chunk_index >= ctx->total_chunks) {
@@ -127,11 +148,6 @@ auto chunk_assembler::process_chunk(const chunk& c) -> result<void> {
         return {};
     }
 
-    // Verify CRC32
-    if (!verify_chunk_crc32(c)) {
-        return unexpected(error{error_code::chunk_checksum_error, "CRC32 verification failed"});
-    }
-
     // Write chunk to file at correct offset
     ctx->file->seekp(static_cast<std::streamoff>(c.header.chunk_offset));
     if (!ctx->file->good()) {
@@ -144,6 +160,16 @@ auto chunk_assembler::process_chunk(const chunk& c) -> result<void> {
         return unexpected(error{error_code::file_write_error, "write failed"});
     }
 
+    if (c.header.chunk_index == 0 && ctx->chunk_size == 0) {
+        ctx->chunk_size = c.data.size();
+    }
+
+    // Feed incremental SHA-256 while sequential prefix advances
+    if (c.header.chunk_index == ctx->hashed_next_index) {
+        ctx->hasher.update(std::span<const std::byte>(c.data));
+        ++ctx->hashed_next_index;
+    }
+
     // Update tracking
     ctx->received_chunks[c.header.chunk_index] = true;
     ctx->received_count++;
@@ -153,7 +179,7 @@ auto chunk_assembler::process_chunk(const chunk& c) -> result<void> {
 }
 
 auto chunk_assembler::is_complete(const transfer_id& id) const -> bool {
-    const auto* ctx = get_context(id);
+    auto ctx = get_context(id);
     if (!ctx) {
         return false;
     }
@@ -163,7 +189,7 @@ auto chunk_assembler::is_complete(const transfer_id& id) const -> bool {
 }
 
 auto chunk_assembler::get_missing_chunks(const transfer_id& id) const -> std::vector<uint64_t> {
-    const auto* ctx = get_context(id);
+    auto ctx = get_context(id);
     if (!ctx) {
         return {};
     }
@@ -181,15 +207,17 @@ auto chunk_assembler::get_missing_chunks(const transfer_id& id) const -> std::ve
 
 auto chunk_assembler::finalize(const transfer_id& id, const std::string& expected_hash)
     -> result<std::filesystem::path> {
-    std::unique_lock ctx_lock(contexts_mutex_);
-
-    auto it = contexts_.find(id);
-    if (it == contexts_.end()) {
-        return unexpected(error{error_code::not_initialized, "session not found"});
+    std::shared_ptr<assembly_context> ctx;
+    {
+        std::unique_lock ctx_lock(contexts_mutex_);
+        auto it = contexts_.find(id);
+        if (it == contexts_.end()) {
+            return unexpected(error{error_code::not_initialized, "session not found"});
+        }
+        ctx = it->second;
     }
 
-    auto& ctx = it->second;
-
+    std::string computed_hash;
     {
         std::lock_guard lock(ctx->mutex);
 
@@ -201,44 +229,54 @@ auto chunk_assembler::finalize(const transfer_id& id, const std::string& expecte
                           " chunks"});
         }
 
-        // Close file
-        ctx->file->close();
+        // Close file before verification or rename (required on Windows)
+        if (ctx->file && ctx->file->is_open()) {
+            ctx->file->close();
+        }
+
+        if (!expected_hash.empty() && ctx->hashed_next_index == ctx->total_chunks) {
+            computed_hash = ctx->hasher.finalize();
+        }
     }
 
     // Verify SHA-256 if provided
     if (!expected_hash.empty()) {
-        if (!checksum::verify_sha256(ctx->temp_file_path, expected_hash)) {
-            // Remove temp file on hash mismatch
+        bool hash_ok = false;
+        if (!computed_hash.empty()) {
+            hash_ok = (computed_hash == expected_hash);
+        } else if (ctx->hashed_next_index > 0 && ctx->chunk_size > 0) {
+            auto tail = checksum::sha256_file_from(
+                ctx->temp_file_path, ctx->hashed_next_index * ctx->chunk_size, ctx->hasher);
+            hash_ok = tail.has_value() && tail.value() == expected_hash;
+        } else {
+            hash_ok = checksum::verify_sha256(ctx->temp_file_path, expected_hash);
+        }
+        if (!hash_ok) {
             std::error_code ec;
             std::filesystem::remove(ctx->temp_file_path, ec);
-            contexts_.erase(it);
+            std::unique_lock ctx_lock(contexts_mutex_);
+            contexts_.erase(id);
             return unexpected(error{error_code::file_hash_mismatch, "SHA-256 hash mismatch"});
         }
     }
 
-    // Move temp file to final location
-    std::error_code ec;
-
-    // Remove existing file if present
-    if (std::filesystem::exists(ctx->final_path, ec)) {
-        std::filesystem::remove(ctx->final_path, ec);
-    }
-
-    std::filesystem::rename(ctx->temp_file_path, ctx->final_path, ec);
-    if (ec) {
-        return unexpected(
-            error{error_code::file_write_error,
-                  "cannot rename temp file: " + ec.message()});
+    // Move temp file to final location atomically (with EXDEV fallback)
+    auto committed = commit_file(ctx->temp_file_path, ctx->final_path, true);
+    if (!committed) {
+        return unexpected(committed.error());
     }
 
     auto final_path = ctx->final_path;
-    contexts_.erase(it);
+    {
+        std::unique_lock ctx_lock(contexts_mutex_);
+        contexts_.erase(id);
+    }
 
     return final_path;
 }
 
 auto chunk_assembler::get_progress(const transfer_id& id) const -> std::optional<assembly_progress> {
-    const auto* ctx = get_context(id);
+    auto ctx = get_context(id);
     if (!ctx) {
         return std::nullopt;
     }
@@ -255,27 +293,26 @@ auto chunk_assembler::get_progress(const transfer_id& id) const -> std::optional
 }
 
 void chunk_assembler::cancel_session(const transfer_id& id) {
-    std::unique_lock lock(contexts_mutex_);
-
-    auto it = contexts_.find(id);
-    if (it == contexts_.end()) {
-        return;
+    std::shared_ptr<assembly_context> ctx;
+    {
+        std::unique_lock lock(contexts_mutex_);
+        auto it = contexts_.find(id);
+        if (it == contexts_.end()) {
+            return;
+        }
+        ctx = std::move(it->second);
+        contexts_.erase(it);
     }
 
-    auto& ctx = it->second;
-
-    {
+    if (ctx) {
         std::lock_guard ctx_lock(ctx->mutex);
-        if (ctx->file) {
+        ctx->cancelled = true;
+        if (ctx->file && ctx->file->is_open()) {
             ctx->file->close();
         }
+        std::error_code ec;
+        std::filesystem::remove(ctx->temp_file_path, ec);
     }
-
-    // Remove temp file
-    std::error_code ec;
-    std::filesystem::remove(ctx->temp_file_path, ec);
-
-    contexts_.erase(it);
 }
 
 auto chunk_assembler::has_session(const transfer_id& id) const -> bool {
@@ -287,16 +324,17 @@ auto chunk_assembler::verify_chunk_crc32(const chunk& c) const -> bool {
     return checksum::verify_crc32(std::span<const std::byte>(c.data), c.header.checksum);
 }
 
-auto chunk_assembler::get_context(const transfer_id& id) -> assembly_context* {
+auto chunk_assembler::get_context(const transfer_id& id) -> std::shared_ptr<assembly_context> {
     std::shared_lock lock(contexts_mutex_);
     auto it = contexts_.find(id);
-    return it != contexts_.end() ? it->second.get() : nullptr;
+    return it != contexts_.end() ? it->second : nullptr;
 }
 
-auto chunk_assembler::get_context(const transfer_id& id) const -> const assembly_context* {
+auto chunk_assembler::get_context(const transfer_id& id) const
+    -> std::shared_ptr<const assembly_context> {
     std::shared_lock lock(contexts_mutex_);
     auto it = contexts_.find(id);
-    return it != contexts_.end() ? it->second.get() : nullptr;
+    return it != contexts_.end() ? it->second : nullptr;
 }
 
 }  // namespace kcenon::file_transfer

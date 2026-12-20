@@ -6,6 +6,7 @@
 #ifndef KCENON_FILE_TRANSFER_CORE_CHUNK_ASSEMBLER_H
 #define KCENON_FILE_TRANSFER_CORE_CHUNK_ASSEMBLER_H
 
+#include <kcenon/file_transfer/core/checksum.h>
 #include <kcenon/file_transfer/core/types.h>
 
 #include <filesystem>
@@ -53,6 +54,13 @@ public:
      * @return Success or error
      */
     [[nodiscard]] auto process_chunk(const chunk& c) -> result<void>;
+
+    /**
+     * @brief Process a chunk whose CRC32 has already been verified
+     * @param c Verified chunk to assemble
+     * @return Success or error
+     */
+    [[nodiscard]] auto process_verified_chunk(const chunk& c) -> result<void>;
 
     /**
      * @brief Check if assembly is complete
@@ -120,18 +128,24 @@ private:
         std::vector<bool> received_chunks;
         uint64_t received_count;
         uint64_t bytes_written;
+        sha256_hasher hasher;
+        uint64_t hashed_next_index{0};
+        uint64_t chunk_size{0};
+        bool cancelled{false};
         mutable std::mutex mutex;
 
         assembly_context() : file_size(0), total_chunks(0), received_count(0), bytes_written(0) {}
     };
 
     std::filesystem::path output_dir_;
-    std::unordered_map<transfer_id, std::unique_ptr<assembly_context>> contexts_;
+    std::unordered_map<transfer_id, std::shared_ptr<assembly_context>> contexts_;
     mutable std::shared_mutex contexts_mutex_;
 
+    [[nodiscard]] auto process_chunk_impl(const chunk& c, bool verify_crc) -> result<void>;
     [[nodiscard]] auto verify_chunk_crc32(const chunk& c) const -> bool;
-    [[nodiscard]] auto get_context(const transfer_id& id) -> assembly_context*;
-    [[nodiscard]] auto get_context(const transfer_id& id) const -> const assembly_context*;
+    [[nodiscard]] auto get_context(const transfer_id& id) -> std::shared_ptr<assembly_context>;
+    [[nodiscard]] auto get_context(const transfer_id& id) const
+        -> std::shared_ptr<const assembly_context>;
 };
 
 }  // namespace kcenon::file_transfer

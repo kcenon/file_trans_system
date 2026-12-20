@@ -84,6 +84,26 @@ TEST(LoggerAdapterTest, FilteringContextMoveAndShutdownPreserveLoggingContract) 
     file_transfer_logger_adapter moved(std::move(*logger)); EXPECT_TRUE(moved.has_transfer_context());
     file_transfer_logger_adapter assigned; assigned = std::move(moved); EXPECT_TRUE(assigned.is_initialized());
     assigned.clear_transfer_context(); EXPECT_FALSE(assigned.has_transfer_context());
+#if FILE_TRANSFER_USE_LOGGER_SYSTEM
+    EXPECT_FALSE(assigned.has_otel_context());
+    EXPECT_FALSE(assigned.get_otel_context().has_value());
+    kcenon::logger::otlp::otel_context otel{
+        "0af7651916cd43dd8448eb211c80319c",
+        "b7ad6b7169203331",
+        "01",
+        "congo=t61rcWkgMzE"};
+    assigned.set_otel_context(otel);
+    EXPECT_TRUE(assigned.has_otel_context());
+    auto got_otel = assigned.get_otel_context();
+    ASSERT_TRUE(got_otel.has_value());
+    EXPECT_EQ(got_otel->trace_id, otel.trace_id);
+    EXPECT_EQ(got_otel->span_id, otel.span_id);
+    EXPECT_EQ(got_otel->trace_flags, otel.trace_flags);
+    EXPECT_EQ(got_otel->trace_state, otel.trace_state);
+    assigned.clear_otel_context();
+    EXPECT_FALSE(assigned.has_otel_context());
+    EXPECT_FALSE(assigned.get_otel_context().has_value());
+#endif
     EXPECT_TRUE(assigned.flush().is_ok()); assigned.shutdown(); EXPECT_FALSE(assigned.is_initialized());
 
     // Distinct writer mutexes must still protect their shared console sink.

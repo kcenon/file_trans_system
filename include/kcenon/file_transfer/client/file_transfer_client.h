@@ -137,6 +137,13 @@ public:
         auto with_encryption_key(std::span<const std::byte> key) -> builder&;
 
         /**
+         * @brief Set maximum in-flight chunk window for pipelined transfers
+         * @param window Sliding window size [1, 64] (default: 16)
+         * @return Reference to builder for chaining
+         */
+        auto with_pipeline_window(std::size_t window) -> builder&;
+
+        /**
          * @brief Build the client instance
          * @return Result containing the client or an error
          */

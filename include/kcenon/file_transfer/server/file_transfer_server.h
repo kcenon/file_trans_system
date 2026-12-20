@@ -146,6 +146,13 @@ public:
         auto with_cloud_cache_directory(const std::filesystem::path& dir) -> builder&;
 
         /**
+         * @brief Set maximum in-flight chunk window for pipelined downloads
+         * @param window Sliding window size [1, 64] (default: 16)
+         * @return Reference to builder for chaining
+         */
+        auto with_pipeline_window(std::size_t window) -> builder&;
+
+        /**
          * @brief Build the server instance
          * @return Result containing the server or an error
          */

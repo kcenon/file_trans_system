@@ -7,6 +7,7 @@ The pinned network client requires the checked-in native socket close patch.
 """
 import argparse
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -50,7 +51,17 @@ def main():
 
     definitions = {
         "thread_system": ["-DBUILD_TESTING=OFF", "-DTHREAD_BUILD_INTEGRATION_TESTS=OFF", "-DBUILD_DOCUMENTATION=OFF", "-DBUILD_WITH_LOGGER_SYSTEM=OFF"],
-        "logger_system": ["-DBUILD_TESTS=OFF", "-DBUILD_SAMPLES=OFF", "-DLOGGER_BUILD_INTEGRATION_TESTS=OFF", "-DNO_VCPKG=ON"],
+        "logger_system": [
+            "-DBUILD_TESTS=OFF",
+            "-DBUILD_SAMPLES=OFF",
+            "-DLOGGER_BUILD_INTEGRATION_TESTS=OFF",
+            "-DNO_VCPKG=ON",
+            "-DUNIFIED_USE_LOCAL=ON",
+            "-DUNIFIED_ALLOW_FETCHCONTENT_FALLBACK=OFF",
+            "-DCOMMON_BUILD_TESTS=OFF",
+            "-DCOMMON_BUILD_INTEGRATION_TESTS=OFF",
+            "-DCOMMON_BUILD_EXAMPLES=OFF",
+        ],
         "network_system": ["-DKCENON_NETWORK_ENABLE_TLS=OFF", "-DKCENON_NETWORK_STRICT_DEPS=OFF", "-DKCENON_NETWORK_BUILD_TESTS=OFF", "-DKCENON_NETWORK_BUILD_EXAMPLES=OFF", "-DKCENON_NETWORK_BUILD_BENCHMARKS=OFF"],
     }
     for name, flags in definitions.items():
@@ -62,6 +73,10 @@ def main():
             instrumentation = f"-fsanitize={args.sanitizer} -fno-omit-frame-pointer -g"
             cxx_flags.append(instrumentation)
             c_flags.append(instrumentation)
+        if name in ("thread_system", "logger_system"):
+            extra.append("-DCOMMON_SYSTEM_INCLUDE_DIR=" + str(workspace / "common_system" / "include"))
+        if name == "logger_system":
+            extra.append("-DFETCHCONTENT_SOURCE_DIR_COMMONSYSTEM=" + str(workspace / "common_system"))
         if name == "network_system":
             # Ensure network_system compiles with the same common_system Result<T> ABI as file_trans_system.
             cxx_flags.append(f"-I{workspace / 'common_system' / 'include'}")
@@ -70,14 +85,19 @@ def main():
         if c_flags:
             extra.append("-DCMAKE_C_FLAGS=" + " ".join(c_flags))
         if name != "thread_system" and name != "network_system":
-            extra.append("-DTHREAD_SYSTEM_LIBRARY=" + str(workspace / "thread_system" / args.build_directory / "lib/libThreadSystem.a"))
+            extra.append("-DTHREAD_SYSTEM_LIBRARY=" + str(workspace / "thread_system" / args.build_directory / "lib/libthread_system.a"))
         run(["cmake", "-S", source, "-B", source / args.build_directory, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=" + args.build_type, *flags, *extra])
         if name == "network_system":
             run(["cmake", "--build", source / args.build_directory, "--parallel", args.jobs])
             run(["cmake", "--install", source / args.build_directory, "--prefix", source / args.build_directory / "install"])
         else:
-            target = {"thread_system": "ThreadSystem", "logger_system": "LoggerSystem"}[name]
-            run(["cmake", "--build", source / args.build_directory, "--target", target, "--parallel", args.jobs])
+            run(["cmake", "--build", source / args.build_directory, "--target", name, "--parallel", args.jobs])
+            lib_dir = source / args.build_directory / "lib"
+            legacy = {"thread_system": "libThreadSystem.a", "logger_system": "libLoggerSystem.a"}[name]
+            built = lib_dir / f"lib{name}.a"
+            alias = lib_dir / legacy
+            if built.exists() and not alias.exists():
+                shutil.copy2(built, alias)
     print("Dependencies built. Configure the project using their include and library paths.")
     print("When they are siblings of this checkout, FileTransDependencies.cmake finds them automatically.")
 

@@ -17,6 +17,7 @@
 #include <kcenon/file_transfer/core/transfer_checkpoint.h>
 #include <kcenon/file_transfer/encryption/transfer_crypto.h>
 #include <kcenon/file_transfer/core/logging.h>
+#include "../core/random_access_file.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -226,6 +227,13 @@ struct download_context : transfer_context_base {
     bool cancelled{false};
     bool output_committed{false};
     std::set<uint64_t> received_indices;
+
+    // Persistent handle and incremental SHA-256 verification state
+    std::shared_ptr<detail::random_access_file> output_file;
+    sha256_hasher hasher;
+    uint64_t hashed_next_index{0};
+    uint64_t hashed_chunk_size{0};
+    std::vector<std::byte> decompress_buffer;
 };
 
 /**
@@ -392,12 +400,30 @@ struct file_transfer_client::impl {
     std::unique_ptr<bandwidth_limiter> upload_limiter;
     std::unique_ptr<bandwidth_limiter> download_limiter;
 
+    struct raw_frame {
+        message_type type{message_type::error};
+        std::vector<uint8_t> raw;
+
+        [[nodiscard]] auto payload() const noexcept -> std::span<const uint8_t> {
+            if (raw.size() < frame_header::total_overhead) {
+                return {};
+            }
+            return std::span<const uint8_t>(raw).subspan(
+                frame_header::size,
+                raw.size() - frame_header::total_overhead);
+        }
+    };
+
     struct channel {
         std::mutex mutex;
         std::condition_variable cv;
-        std::deque<wire::frame> frames;
+        std::deque<raw_frame> frames;
         std::optional<error> failure;
     };
+    static constexpr std::size_t max_in_flight_wire_bytes = 896 * 1024;
+    std::mutex in_flight_mutex;
+    std::condition_variable in_flight_cv;
+    std::size_t in_flight_wire_bytes{0};
     std::mutex channels_mutex;
     std::unordered_map<transfer_id, std::shared_ptr<channel>> channels;
     std::mutex jobs_mutex;
@@ -414,6 +440,31 @@ struct file_transfer_client::impl {
     wire::stream_decoder decoder;
 
     ~impl() { shutdown(); }
+    void notify_active_transfers() {
+        in_flight_cv.notify_all();
+        std::vector<std::shared_ptr<upload_context>> uploads;
+        {
+            std::lock_guard lock(upload_mutex);
+            uploads.reserve(upload_contexts.size());
+            for (const auto& [id, ctx] : upload_contexts) {
+                if (ctx) uploads.push_back(ctx);
+            }
+        }
+        for (const auto& ctx : uploads) {
+            ctx->cv.notify_all();
+        }
+        std::vector<std::shared_ptr<download_context>> downloads;
+        {
+            std::lock_guard lock(download_mutex);
+            downloads.reserve(download_contexts.size());
+            for (const auto& [id, ctx] : download_contexts) {
+                if (ctx) downloads.push_back(ctx);
+            }
+        }
+        for (const auto& ctx : downloads) {
+            ctx->cv.notify_all();
+        }
+    }
     void shutdown() {
         if (closing.exchange(true)) return;
         notify_batches();
@@ -421,6 +472,7 @@ struct file_transfer_client::impl {
         if (transport) transport->cancel_pending();
         if (reconnect_worker.joinable()) reconnect_worker.join();
         fail_channels(error{error_code::connection_lost, "Client shut down"});
+        notify_active_transfers();
         if (transport) { std::lock_guard lock(connection_operation_mutex); (void)transport->disconnect(); }
         // A scheduler can enqueue a transfer while shutdown begins. Drain
         // successive snapshots without holding the lock needed by launch().
@@ -445,6 +497,7 @@ struct file_transfer_client::impl {
         return !closing && !manual_disconnect && connection_generation==generation;
     }
     void connection_lost() {
+        if (closing.load()) return;
         {
             std::lock_guard lock(reconnect_mutex);
             if(!closing && !manual_disconnect && current_state==connection_state::connected) {
@@ -453,6 +506,7 @@ struct file_transfer_client::impl {
             }
         }
         fail_channels(error{error_code::connection_lost,"Connection lost"});
+        notify_active_transfers();
     }
     void run_connections() {
         for (;;) {
@@ -542,7 +596,7 @@ struct file_transfer_client::impl {
             std::lock_guard lock(response->mutex); response->failure = std::move(err); response->cv.notify_all();
         }
     }
-    auto receive(const std::shared_ptr<channel>& response) -> result<wire::frame> {
+    auto receive(const std::shared_ptr<channel>& response) -> result<raw_frame> {
         std::unique_lock lock(response->mutex);
         if (!response->cv.wait_for(lock, config.transfer_timeout,
                 [&] { return closing || response->failure || !response->frames.empty(); }))
@@ -551,6 +605,15 @@ struct file_transfer_client::impl {
         if (closing) return unexpected{error{error_code::connection_lost, "Client shut down"}};
         auto frame = std::move(response->frames.front()); response->frames.pop_front();
         return frame;
+    }
+    auto try_receive(const std::shared_ptr<channel>& response) -> result<std::optional<raw_frame>> {
+        std::lock_guard lock(response->mutex);
+        if (response->failure) return unexpected{*response->failure};
+        if (closing) return unexpected{error{error_code::connection_lost, "Client shut down"}};
+        if (response->frames.empty()) return std::optional<raw_frame>{};
+        auto frame = std::move(response->frames.front());
+        response->frames.pop_front();
+        return std::optional<raw_frame>(std::move(frame));
     }
     template<class T> auto send(message_type type, const T& message) -> result<void> {
         auto bytes = wire::encode(type, message);
@@ -563,32 +626,82 @@ struct file_transfer_client::impl {
         if (!sent) return unexpected{error{error_code::connection_lost, sent.error().message}};
         return {};
     }
-    void receive_bytes(const std::vector<uint8_t>& bytes) {
-        auto frames = decoder.feed(bytes);
-        if (!frames) { fail_channels(frames.error()); return; }
-        for (const auto& bytes : frames.value()) {
-            auto decoded = wire::decode_frame(bytes);
-            if (!decoded) { fail_channels(decoded.error()); continue; }
-            auto& frame = decoded.value();
+    void receive_bytes(std::span<const std::byte> bytes) {
+        const std::size_t max_window = std::max<std::size_t>(128, config.pipeline_window * 2 + 4);
+        auto res = decoder.feed_each(bytes, [&](std::vector<uint8_t>&& raw) {
+            wire::reader hdr{raw};
+            uint32_t magic{};
+            uint32_t length{};
+            message_type type{};
+            hdr(magic, type, length);
+            auto payload = std::span<const uint8_t>(raw).subspan(frame_header::size, length);
+
             transfer_id id;
-            if (frame.type == message_type::error) {
-                auto err = wire::decode<msg_error>(frame.payload);
-                if (!err) { fail_channels(err.error()); continue; }
+            if (type == message_type::error) {
+                auto err = wire::decode<msg_error>(payload);
+                if (!err) { fail_channels(err.error()); return true; }
                 id.bytes = err.value().related_id;
                 error failure{static_cast<error_code>(err.value().error_code), err.value().message};
                 if (id.is_null()) fail_channels(failure); else fail_channel(id, failure);
-                continue;
+                return true;
             }
-            if (frame.payload.size() < id.bytes.size()) { fail_channels(error{error_code::invalid_configuration, "Uncorrelated response"}); continue; }
-            std::copy_n(frame.payload.begin(), id.bytes.size(), id.bytes.begin());
+            if (payload.size() < id.bytes.size()) {
+                fail_channels(error{error_code::invalid_configuration, "Uncorrelated response"});
+                return true;
+            }
+            std::copy_n(payload.begin(), id.bytes.size(), id.bytes.begin());
             std::shared_ptr<channel> response;
             { std::lock_guard lock(channels_mutex); auto it = channels.find(id); if (it != channels.end()) response = it->second; }
-            if (!response) continue; // A late response to a terminated transfer.
+            if (!response) return true; // A late response to a terminated transfer.
             std::lock_guard lock(response->mutex);
-            if (response->frames.size() >= 4) response->failure = error{error_code::invalid_configuration, "Peer exceeded response window"};
-            else response->frames.push_back(std::move(frame));
+            if (response->frames.size() >= max_window) {
+                response->failure = error{error_code::invalid_configuration, "Peer exceeded response window"};
+            } else {
+                response->frames.push_back(raw_frame{type, std::move(raw)});
+            }
             response->cv.notify_all();
+            return true;
+        });
+        if (!res) {
+            fail_channels(res.error());
         }
+    }
+    auto try_reserve_send_budget(std::size_t bytes) -> bool {
+        if (bytes == 0) return true;
+        std::lock_guard lock(in_flight_mutex);
+        if (in_flight_wire_bytes == 0 || in_flight_wire_bytes + bytes <= max_in_flight_wire_bytes) {
+            in_flight_wire_bytes += bytes;
+            return true;
+        }
+        return false;
+    }
+    auto wait_send_budget_step(const std::shared_ptr<transfer_context_base>& ctx, std::size_t bytes) -> bool {
+        if (bytes == 0) return wait_active(ctx);
+        auto deadline = std::chrono::steady_clock::now() + config.transfer_timeout;
+        std::unique_lock lock(in_flight_mutex);
+        while (!closing && current_state == connection_state::connected) {
+            bool terminal = false;
+            {
+                std::lock_guard ctx_lock(ctx->mutex);
+                terminal = is_terminal_status(to_transfer_status(ctx->state));
+            }
+            if (terminal) return false;
+            if (in_flight_wire_bytes == 0 || in_flight_wire_bytes + bytes <= max_in_flight_wire_bytes) {
+                return true;
+            }
+            if (in_flight_cv.wait_until(lock, deadline) == std::cv_status::timeout) {
+                return in_flight_wire_bytes == 0 || in_flight_wire_bytes + bytes <= max_in_flight_wire_bytes;
+            }
+        }
+        return false;
+    }
+    void release_send_budget(std::size_t bytes) {
+        if (bytes == 0) return;
+        {
+            std::lock_guard lock(in_flight_mutex);
+            in_flight_wire_bytes -= std::min(in_flight_wire_bytes, bytes);
+        }
+        in_flight_cv.notify_all();
     }
     void launch(std::function<void()> task) {
         std::lock_guard lock(jobs_mutex);
@@ -606,8 +719,16 @@ struct file_transfer_client::impl {
         while (bytes) {
             if (!wait_active(ctx)) return false;
             auto step = std::min(bytes, std::max<std::size_t>(1, limiter->bucket_capacity()));
-            if (limiter->try_acquire(step)) bytes -= step;
-            else { std::unique_lock lock(ctx->mutex); ctx->cv.wait_for(lock, std::chrono::milliseconds(5)); }
+            auto wait_time = limiter->try_acquire_or_wait_time(step);
+            if (wait_time <= std::chrono::microseconds::zero()) {
+                bytes -= step;
+            } else {
+                std::unique_lock lock(ctx->mutex);
+                ctx->cv.wait_for(lock, wait_time, [&] {
+                    return closing.load() || current_state != connection_state::connected ||
+                           is_terminal_status(to_transfer_status(ctx->state));
+                });
+            }
         }
         return true;
     }
@@ -635,6 +756,10 @@ struct file_transfer_client::impl {
         {
             std::lock_guard lock(ctx->mutex);
             if (is_terminal_status(to_transfer_status(ctx->state))) return;
+            if (ctx->output_file) {
+                ctx->output_file->close();
+                ctx->output_file.reset();
+            }
             ctx->state = internal_transfer_state::failed; ctx->error_message = message;
             if(!ctx->checkpoint) { std::error_code ec; std::filesystem::remove(ctx->temp_path,ec); }
             outcome = {false, ctx->remote_name, ctx->transferred_bytes, message}; ctx->cv.notify_all();
@@ -754,6 +879,11 @@ auto file_transfer_client::builder::with_transport(transfer_transport_config con
     config_.transport = std::move(config); return *this;
 }
 
+auto file_transfer_client::builder::with_pipeline_window(std::size_t window) -> builder& {
+    config_.pipeline_window = window;
+    return *this;
+}
+
 auto file_transfer_client::builder::build() -> result<file_transfer_client> {
 #ifndef FILE_TRANS_ENABLE_QUIC
     if (std::holds_alternative<quic_transport_config>(config_.transport))
@@ -777,6 +907,10 @@ auto file_transfer_client::builder::build() -> result<file_transfer_client> {
         return unexpected{error{error_code::invalid_chunk_size,
                                "Chunk size must be between 64KB and 1MB"}};
     }
+    if (config_.pipeline_window == 0 || config_.pipeline_window > 64) {
+        return unexpected{error{error_code::invalid_configuration,
+                               "pipeline_window must be between 1 and 64"}};
+    }
 
     return file_transfer_client{std::move(config_)};
 }
@@ -796,8 +930,7 @@ file_transfer_client::file_transfer_client(client_config config)
     auto* state = impl_.get();
     impl_->transport->on_event([state](const transport_event_data& event) {
         if (event.event == transport_event::data_received) {
-            std::vector<uint8_t> bytes(event.data.size());
-            std::memcpy(bytes.data(), event.data.data(), bytes.size()); state->receive_bytes(bytes);
+            state->receive_bytes(event.data);
         } else if (event.event == transport_event::disconnected) {
             state->connection_lost();
         } else if (event.event == transport_event::error) {
@@ -925,6 +1058,7 @@ auto file_transfer_client::upload_file(
         ctx->tid=ctx->checkpoint->id; ctx->recovering=true; ctx->options.resumable=true;
         ctx->options.compression=static_cast<compression_mode>(ctx->checkpoint->compression);
         ctx->options.encrypt=ctx->checkpoint->encrypted; ctx->options.overwrite=ctx->checkpoint->overwrite;
+        ctx->file_hash=ctx->checkpoint->sha256;
     }
     ctx->state = internal_transfer_state::initializing;
     ctx->file_size = size; ctx->start_time = std::chrono::steady_clock::now();
@@ -946,11 +1080,11 @@ auto file_transfer_client::upload_file(
             auto frame = state->receive(response);
             if (!frame) throw std::runtime_error(frame.error().message);
             if (frame.value().type == message_type::upload_reject) {
-                auto reject = wire::decode<msg_upload_reject>(frame.value().payload);
+                auto reject = wire::decode<msg_upload_reject>(frame.value().payload());
                 throw std::runtime_error(reject ? reject.value().message : reject.error().message);
             }
             if (frame.value().type != expected) throw std::runtime_error("Unexpected upload response");
-            auto value = wire::decode<T>(frame.value().payload);
+            auto value = wire::decode<T>(frame.value().payload());
             if (!value) throw std::runtime_error(value.error().message);
             if (ctx->crypto && expected != message_type::upload_accept) {
                 auto verified = ctx->crypto->verify(expected, value.value());
@@ -960,9 +1094,17 @@ auto file_transfer_client::upload_file(
         };
         for(;;) {
         try {
-            auto hash = checksum::sha256_file(ctx->local_path);
-            if (!hash) throw std::runtime_error(hash.error().message);
-            if(ctx->checkpoint && hash.value()!=ctx->checkpoint->sha256) throw std::runtime_error("Upload source changed since checkpoint");
+            std::string file_hash;
+            {
+                std::lock_guard lock(ctx->mutex);
+                file_hash = ctx->file_hash;
+            }
+            if (file_hash.empty()) {
+                auto hash = checksum::sha256_file(ctx->local_path);
+                if (!hash) throw std::runtime_error(hash.error().message);
+                file_hash = std::move(hash.value());
+            }
+            if(ctx->checkpoint && file_hash!=ctx->checkpoint->sha256) throw std::runtime_error("Upload source changed since checkpoint");
             msg_upload_request request{};
             request.resumable=ctx->options.resumable; request.resuming=ctx->recovering;
             if(ctx->recovering) {
@@ -971,7 +1113,7 @@ auto file_transfer_client::upload_file(
             }
             request.transfer_id = ctx->tid.bytes; request.filename = ctx->remote_name; request.file_size = ctx->file_size;
             for (std::size_t i = 0; i < 32; ++i)
-                request.sha256_hash[i] = static_cast<uint8_t>(std::stoul(hash.value().substr(i * 2, 2), nullptr, 16));
+                request.sha256_hash[i] = static_cast<uint8_t>(std::stoul(file_hash.substr(i * 2, 2), nullptr, 16));
             const auto compression = ctx->options.compression.value_or(state->config.compression);
             request.compression = compression == compression_mode::none ? wire_compression_mode::none :
                 (compression == compression_mode::always ? wire_compression_mode::lz4 : wire_compression_mode::adaptive);
@@ -1008,7 +1150,7 @@ auto file_transfer_client::upload_file(
                 std::lock_guard lock(ctx->mutex);
                 if(is_terminal_status(to_transfer_status(ctx->state))) throw std::runtime_error("Upload interrupted");
                 if(!ctx->checkpoint) {
-                    ctx->checkpoint=detail::new_checkpoint(ctx->tid,ctx->remote_name,ctx->file_size,accepted.chunk_size,hash.value(),
+                    ctx->checkpoint=detail::new_checkpoint(ctx->tid,ctx->remote_name,ctx->file_size,accepted.chunk_size,file_hash,
                         true,static_cast<uint8_t>(request.compression),static_cast<bool>(ctx->crypto),ctx->options.overwrite);
                     state->identify_checkpoint(*ctx->checkpoint,ctx->local_path);
                 } else if(accepted.chunk_size!=ctx->checkpoint->chunk_size || accepted.resume_offset<ctx->checkpoint->transferred_bytes)
@@ -1022,28 +1164,115 @@ auto file_transfer_client::upload_file(
                 ctx->chunk_size = accepted.chunk_size;
                 ctx->total_chunks = ctx->file_size / accepted.chunk_size + (ctx->file_size % accepted.chunk_size != 0);
                 ctx->transferred_chunks=start_index; ctx->transferred_bytes=accepted.resume_offset;
-                ctx->file_hash = hash.value(); ctx->state = internal_transfer_state::transferring;
+                ctx->file_hash = file_hash; ctx->state = internal_transfer_state::transferring;
             }
             std::ifstream file(ctx->local_path, std::ios::binary);
             if (!file) throw std::runtime_error("Unable to open upload source");
             file.seekg(static_cast<std::streamoff>(accepted.resume_offset));
             compression_engine compressor(state->config.comp_level);
             uint64_t wire_bytes = 0;
-            for (uint64_t index = start_index; index < ctx->total_chunks; ++index) {
+            const uint64_t window = ctx->options.resumable ? 1 : std::max<std::size_t>(1, state->config.pipeline_window);
+            struct pending_upload_slot {
+                uint64_t chunk_index{0};
+                uint32_t original_size{0};
+                uint32_t wire_size{0};
+                bool active{false};
+            };
+            std::vector<pending_upload_slot> in_flight(window);
+            uint64_t oldest_unacked = start_index;
+            uint64_t next_to_send = start_index;
+            struct budget_guard {
+                impl* state;
+                std::size_t held{0};
+                ~budget_guard() { state->release_send_budget(held); }
+            } send_budget{state, 0};
+
+            auto handle_ack_frame = [&](impl::raw_frame&& frame) {
+                if (frame.type == message_type::upload_reject) {
+                    auto reject = wire::decode<msg_upload_reject>(frame.payload());
+                    throw std::runtime_error(reject ? reject.value().message : reject.error().message);
+                }
+                if (frame.type != message_type::chunk_ack) {
+                    throw std::runtime_error("Unexpected upload response");
+                }
+                auto ack = wire::decode<msg_chunk_ack>(frame.payload());
+                if (!ack) throw std::runtime_error(ack.error().message);
+                if (ctx->crypto) {
+                    auto verified = ctx->crypto->verify(message_type::chunk_ack, ack.value());
+                    if (!verified) throw std::runtime_error(verified.error().message);
+                }
+                const auto idx = ack.value().chunk_index;
+                auto& slot = in_flight[idx % window];
+                if (idx < oldest_unacked || idx >= next_to_send || !slot.active || slot.chunk_index != idx) {
+                    throw std::runtime_error("Invalid upload chunk acknowledgement");
+                }
+                slot.active = false;
+                wire_bytes += slot.wire_size;
+                const auto wire_release = std::min<std::size_t>(send_budget.held, slot.wire_size);
+                send_budget.held -= wire_release;
+                state->release_send_budget(wire_release);
+                const auto orig_size = slot.original_size;
+                while (oldest_unacked < next_to_send && !in_flight[oldest_unacked % window].active) {
+                    ++oldest_unacked;
+                }
+                transfer_progress progress;
+                {
+                    std::lock_guard lock(ctx->mutex);
+                    if (is_terminal_status(to_transfer_status(ctx->state))) throw std::runtime_error("Upload interrupted");
+                    if (ctx->checkpoint) {
+                        detail::mark_prefix(*ctx->checkpoint, idx + 1);
+                        auto saved = state->checkpoints->save_state(*ctx->checkpoint);
+                        if (!saved) throw std::runtime_error(saved.error().message);
+                    }
+                    ++ctx->transferred_chunks;
+                    ctx->transferred_bytes += orig_size;
+                    progress = {ctx->remote_name, ctx->transferred_bytes, ctx->file_size,
+                        ctx->file_size ? 100.0 * ctx->transferred_bytes / ctx->file_size : 100.0};
+                }
+                if (auto callback = state->progress_observer()) { try { callback(progress); } catch (...) {} }
+            };
+
+            chunk data;
+            data.data.reserve(accepted.chunk_size);
+            while (oldest_unacked < ctx->total_chunks) {
+                for (;;) {
+                    auto arrived = state->try_receive(response);
+                    if (!arrived) throw std::runtime_error(arrived.error().message);
+                    if (!arrived.value()) break;
+                    handle_ack_frame(std::move(*arrived.value()));
+                }
+                if (oldest_unacked >= ctx->total_chunks) break;
+                if (next_to_send >= ctx->total_chunks || (next_to_send - oldest_unacked) >= window) {
+                    if (!state->wait_active(ctx)) throw std::runtime_error("Upload interrupted");
+                    auto frame = state->receive(response);
+                    if (!frame) throw std::runtime_error(frame.error().message);
+                    handle_ack_frame(std::move(frame.value()));
+                    continue;
+                }
                 if (!state->wait_active(ctx)) throw std::runtime_error("Upload interrupted");
-                chunk data; auto& h = data.header;
-                h.id = ctx->tid; h.chunk_index = index; h.chunk_offset = index * accepted.chunk_size;
+                auto& h = data.header;
+                h = chunk_header{};
+                h.id = ctx->tid;
+                h.chunk_index = next_to_send;
+                h.chunk_offset = next_to_send * accepted.chunk_size;
                 h.original_size = static_cast<uint32_t>(std::min<uint64_t>(accepted.chunk_size, ctx->file_size - h.chunk_offset));
                 data.data.resize(h.original_size);
                 file.read(reinterpret_cast<char*>(data.data.data()), h.original_size);
                 if (!file || file.gcount() != h.original_size) throw std::runtime_error("Upload source changed or could not be read");
                 h.checksum = checksum::crc32(data.data);
-                if (index == 0) h.flags |= chunk_flags::first_chunk;
-                if (index + 1 == ctx->total_chunks) h.flags |= chunk_flags::last_chunk;
+                if (next_to_send == 0) h.flags |= chunk_flags::first_chunk;
+                if (next_to_send + 1 == ctx->total_chunks) h.flags |= chunk_flags::last_chunk;
                 if (compression != compression_mode::none) {
-                    auto encoded = compressor.compress(data.data);
-                    if (!encoded) throw std::runtime_error(encoded.error().message);
-                    if (encoded.value().size() < data.data.size()) { data.data = std::move(encoded.value()); h.flags |= chunk_flags::compressed; }
+                    if (compression == compression_mode::adaptive && !compressor.is_compressible(data.data)) {
+                        compressor.record_skipped(data.data.size());
+                    } else {
+                        auto encoded = compressor.compress(data.data);
+                        if (!encoded) throw std::runtime_error(encoded.error().message);
+                        if (encoded.value().size() < data.data.size()) {
+                            data.data = std::move(encoded.value());
+                            h.flags |= chunk_flags::compressed;
+                        }
+                    }
                 }
                 h.compressed_size = static_cast<uint32_t>(data.data.size());
                 if (ctx->crypto) {
@@ -1051,22 +1280,21 @@ auto file_transfer_client::upload_file(
                     if (!sealed) throw std::runtime_error(sealed.error().message);
                 }
                 if (!state->throttle(ctx, state->upload_limiter.get(), data.data.size())) throw std::runtime_error("Upload interrupted");
-                send(message_type::chunk_data, data);
-                auto ack = receive.template operator()<msg_chunk_ack>(message_type::chunk_ack);
-                if (ack.chunk_index != index) throw std::runtime_error("Invalid upload chunk acknowledgement");
-                wire_bytes += data.data.size();
-                transfer_progress progress;
-                {
-                    std::lock_guard lock(ctx->mutex);
-                    if (is_terminal_status(to_transfer_status(ctx->state))) throw std::runtime_error("Upload interrupted");
-                    if(ctx->checkpoint) {
-                        detail::mark_prefix(*ctx->checkpoint,index+1);
-                        auto saved=state->checkpoints->save_state(*ctx->checkpoint); if(!saved) throw std::runtime_error(saved.error().message);
+                const std::size_t wire_chunk_size = data.data.size();
+                while (!state->try_reserve_send_budget(wire_chunk_size)) {
+                    if (!state->wait_active(ctx)) throw std::runtime_error("Upload interrupted");
+                    if (send_budget.held > 0) {
+                        auto frame = state->receive(response);
+                        if (!frame) throw std::runtime_error(frame.error().message);
+                        handle_ack_frame(std::move(frame.value()));
+                    } else if (!state->wait_send_budget_step(ctx, wire_chunk_size)) {
+                        throw std::runtime_error("Upload send queue budget timeout");
                     }
-                    ++ctx->transferred_chunks; ctx->transferred_bytes += h.original_size;
-                    progress = {ctx->remote_name, ctx->transferred_bytes, ctx->file_size, ctx->file_size ? 100.0 * ctx->transferred_bytes / ctx->file_size : 100.0};
                 }
-                if (auto callback = state->progress_observer()) { try { callback(progress); } catch (...) {} }
+                send_budget.held += wire_chunk_size;
+                in_flight[next_to_send % window] = pending_upload_slot{next_to_send, h.original_size, static_cast<uint32_t>(wire_chunk_size), true};
+                send(message_type::chunk_data, data);
+                ++next_to_send;
             }
             if (!state->wait_active(ctx)) throw std::runtime_error("Upload interrupted");
             { std::lock_guard lock(ctx->mutex); ctx->state = internal_transfer_state::completing; }
@@ -1253,12 +1481,12 @@ auto file_transfer_client::download_file(
             auto first = state->receive(response);
             if (!first) throw std::runtime_error(first.error().message);
             if (first.value().type == message_type::download_reject) {
-                auto reject = wire::decode<msg_download_reject>(first.value().payload);
+                auto reject = wire::decode<msg_download_reject>(first.value().payload());
                 throw std::runtime_error(reject ? reject.value().message : reject.error().message);
             }
             if (first.value().type != message_type::download_accept)
                 throw std::runtime_error("Download data arrived before metadata");
-            auto accepted = wire::decode<msg_download_accept>(first.value().payload);
+            auto accepted = wire::decode<msg_download_accept>(first.value().payload());
             if (!accepted) throw std::runtime_error(accepted.error().message);
             const auto& metadata = accepted.value();
             if (metadata.compression != request.compression || metadata.resumable!=request.resumable ||
@@ -1293,13 +1521,14 @@ auto file_transfer_client::download_file(
             checked(state->owner.load()->set_download_metadata(handle_id, metadata.file_size,
                 metadata.total_chunks, metadata.chunk_size, hash));
             uint64_t wire_bytes = 0;
+            chunk data;
+            data.data.reserve(metadata.chunk_size);
             while (state->wait_active(ctx)) {
                 auto frame = state->receive(response);
                 if (!frame) throw std::runtime_error(frame.error().message);
                 if (frame.value().type == message_type::chunk_data) {
-                    auto decoded = wire::decode<chunk>(frame.value().payload);
+                    auto decoded = wire::decode_into(frame.value().payload(), data);
                     if (!decoded) throw std::runtime_error(decoded.error().message);
-                    auto& data = decoded.value();
                     if (data.is_compressed() && metadata.compression == wire_compression_mode::none)
                         throw std::runtime_error("Unnegotiated compression");
                     wire_bytes += data.data.size();
@@ -1309,7 +1538,7 @@ auto file_transfer_client::download_file(
                     checked(state->owner.load()->process_download_chunk_impl(handle_id, data, false));
                     send(message_type::chunk_ack, msg_chunk_ack{ctx->tid.bytes, data.header.chunk_index});
                 } else if (frame.value().type == message_type::download_complete) {
-                    auto completed = wire::decode<msg_download_complete>(frame.value().payload);
+                    auto completed = wire::decode<msg_download_complete>(frame.value().payload());
                     if (!completed) throw std::runtime_error(completed.error().message);
                     if (ctx->crypto) checked(ctx->crypto->verify(message_type::download_complete, completed.value()));
                     if (completed.value().total_chunks != metadata.total_chunks ||
@@ -1378,33 +1607,66 @@ auto file_transfer_client::process_download_chunk_impl(
         is_last_chunk(h.flags) != (h.chunk_index + 1 == ctx->total_chunks) ||
         (!received_chunk.is_compressed() && h.original_size != h.compressed_size))
         return unexpected{error{error_code::invalid_configuration, "Invalid, duplicate, or premature download chunk"}};
-    std::vector<std::byte> data;
+    std::span<const std::byte> data_span;
     if (received_chunk.is_compressed()) {
-        auto decoded = decompress_lz4(received_chunk.data, received_chunk.header.original_size);
-        if (!decoded) return unexpected{decoded.error()};
-        data = std::move(decoded.value());
-    } else data = received_chunk.data;
+#ifdef FILE_TRANS_ENABLE_LZ4
+        if (received_chunk.data.empty()) {
+            ctx->decompress_buffer.clear();
+            data_span = ctx->decompress_buffer;
+        } else {
+            if (ctx->decompress_buffer.capacity() < received_chunk.header.original_size) {
+                ctx->decompress_buffer.reserve(received_chunk.header.original_size);
+            }
+            ctx->decompress_buffer.resize(received_chunk.header.original_size);
+            const int decompressed_size = LZ4_decompress_safe(
+                reinterpret_cast<const char*>(received_chunk.data.data()),
+                reinterpret_cast<char*>(ctx->decompress_buffer.data()),
+                static_cast<int>(received_chunk.data.size()),
+                static_cast<int>(received_chunk.header.original_size));
+            if (decompressed_size < 0) {
+                return unexpected{error{error_code::internal_error,
+                                       "LZ4 decompression failed: corrupted data"}};
+            }
+            if (static_cast<std::size_t>(decompressed_size) != received_chunk.header.original_size) {
+                return unexpected{error{error_code::internal_error,
+                                       "LZ4 decompression size mismatch"}};
+            }
+            data_span = ctx->decompress_buffer;
+        }
+#else
+        return unexpected{error{error_code::internal_error,
+                               "LZ4 compression not enabled"}};
+#endif
+    } else {
+        data_span = received_chunk.data;
+    }
     // CRC32 describes the original data, not its compressed wire encoding.
-    if (!checksum::verify_crc32(data, received_chunk.header.checksum))
+    if (!checksum::verify_crc32(data_span, received_chunk.header.checksum))
         return unexpected{error{error_code::chunk_checksum_error, "Chunk CRC32 verification failed"}};
-    std::fstream file(ctx->temp_path, std::ios::binary | std::ios::in | std::ios::out);
-    if (!file) return unexpected{error{error_code::file_write_error, "Cannot open download temporary file"}};
-    file.seekp(static_cast<std::streamoff>(received_chunk.header.chunk_offset));
-    file.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
-    file.close();
-    if (!file) return unexpected{error{error_code::file_write_error, "Failed to write download chunk"}};
+    if (!ctx->output_file) {
+        auto opened = detail::random_access_file::open_read_write(ctx->temp_path, false);
+        if (!opened) return unexpected{opened.error()};
+        ctx->output_file = std::move(opened.value());
+    }
+    auto wrote = ctx->output_file->pwrite_exact(received_chunk.header.chunk_offset, data_span);
+    if (!wrote) return unexpected{wrote.error()};
     if(ctx->checkpoint) {
         if(h.chunk_index!=ctx->received_chunks)
             return unexpected{error{error_code::invalid_configuration,"Resumable download chunks must be ordered"}};
-        auto flushed=sync_file(ctx->temp_path); if(!flushed) return flushed;
+        auto flushed=ctx->output_file->sync(); if(!flushed) return flushed;
         auto checkpoint=*ctx->checkpoint; detail::mark_prefix(checkpoint,h.chunk_index+1);
-        checkpoint.prefix_hash=detail::chain_hash(checkpoint.prefix_hash,data);
+        checkpoint.prefix_hash=detail::chain_hash(checkpoint.prefix_hash,data_span);
         auto saved=impl_->checkpoints->save_state(checkpoint); if(!saved) return saved;
         ctx->checkpoint=std::move(checkpoint);
     }
+    if (ctx->options.verify_hash && !ctx->expected_sha256.empty() && !ctx->recovering &&
+        h.chunk_index == ctx->hashed_next_index) {
+        ctx->hasher.update(data_span);
+        ++ctx->hashed_next_index;
+    }
     ctx->received_indices.insert(h.chunk_index);
     ++ctx->received_chunks;
-    ctx->bytes_received += data.size();
+    ctx->bytes_received += data_span.size();
     if (ctx->state != download_state::paused) ctx->state = download_state::transferring;
     const bool complete = ctx->received_chunks >= ctx->total_chunks;
     transfer_progress progress{ctx->remote_name, ctx->bytes_received, ctx->file_size,
@@ -1434,13 +1696,29 @@ auto file_transfer_client::finalize_download_impl(uint64_t handle_id, bool defer
         return unexpected{error{error_code::transfer_already_completed, "Download is already terminal"}};
     error failure;
     if (!ctx->output_committed) {
+    if (ctx->output_file) {
+        ctx->output_file->close();
+        ctx->output_file.reset();
+    }
     ctx->state = download_state::verifying;
-    if (ctx->received_chunks != ctx->total_chunks || ctx->bytes_received != ctx->file_size)
+    bool hash_ok = true;
+    if (ctx->received_chunks != ctx->total_chunks || ctx->bytes_received != ctx->file_size) {
         failure = error{error_code::missing_chunks, "Download is incomplete"};
-    else if (ctx->options.verify_hash && !ctx->expected_sha256.empty() &&
-             !checksum::verify_sha256(ctx->temp_path, ctx->expected_sha256))
-        failure = error{error_code::file_hash_mismatch, "SHA-256 verification failed"};
-    else {
+    } else if (ctx->options.verify_hash && !ctx->expected_sha256.empty()) {
+        if (!ctx->recovering && ctx->hashed_next_index == ctx->total_chunks) {
+            hash_ok = (ctx->hasher.finalize() == ctx->expected_sha256);
+        } else if (!ctx->recovering && ctx->hashed_next_index > 0 && ctx->hashed_chunk_size > 0) {
+            const uint64_t prefix_bytes = ctx->hashed_next_index * ctx->hashed_chunk_size;
+            auto hashed = checksum::sha256_file_from(ctx->temp_path, prefix_bytes, ctx->hasher);
+            hash_ok = hashed.has_value() && hashed.value() == ctx->expected_sha256;
+        } else {
+            hash_ok = checksum::verify_sha256(ctx->temp_path, ctx->expected_sha256);
+        }
+        if (!hash_ok) {
+            failure = error{error_code::file_hash_mismatch, "SHA-256 verification failed"};
+        }
+    }
+    if (!failure) {
         ctx->state = download_state::completing;
         auto committed = commit_file(ctx->temp_path, ctx->local_path, ctx->options.overwrite);
         if (!committed) failure = committed.error();
@@ -1487,14 +1765,19 @@ auto file_transfer_client::cancel_download(uint64_t handle_id) -> result<void> {
     ctx->error_message = "Download cancelled";
     // Cleanup is serialized with chunk writes/finalization, then waiters and
     // observers see one fully established terminal outcome.
+    if (ctx->output_file) {
+        ctx->output_file->close();
+        ctx->output_file.reset();
+    }
     std::error_code ec;
     std::filesystem::remove(ctx->temp_path, ec);
     if(ctx->checkpoint) (void)impl_->checkpoints->delete_state(ctx->tid);
-    (void)impl_->send(message_type::transfer_cancel,msg_transfer_cancel{ctx->tid.bytes,0,"Download abandoned"});
     transfer_result outcome{false, ctx->remote_name, ctx->bytes_received, ctx->error_message};
+    const transfer_id tid = ctx->tid;
     ctx->cv.notify_all();
     lock.unlock();
-    impl_->fail_channel(ctx->tid, error{error_code::invalid_state_transition, "Download cancelled"});
+    (void)impl_->send(message_type::transfer_cancel,msg_transfer_cancel{tid.bytes,0,"Download abandoned"});
+    impl_->fail_channel(tid, error{error_code::invalid_state_transition, "Download cancelled"});
     impl_->notify_batches();
     if (auto callback = impl_->completion_callback()) { try { callback(outcome); } catch (...) {} }
     return {};
@@ -1528,6 +1811,9 @@ auto file_transfer_client::set_download_metadata(
     ctx->total_chunks = total_chunks;
     ctx->chunk_size = chunk_size;
     ctx->expected_sha256 = sha256_hash;
+    ctx->hasher.reset();
+    ctx->hashed_next_index = 0;
+    ctx->hashed_chunk_size = chunk_size;
     ctx->state = download_state::transferring;
 
     if(ctx->checkpoint) {
@@ -1536,6 +1822,9 @@ auto file_transfer_client::set_download_metadata(
         } else {
             auto allocated=detail::allocate_partial(ctx->temp_path,file_size); if(!allocated) return allocated;
         }
+        auto opened = detail::random_access_file::open_read_write(ctx->temp_path, false);
+        if (!opened) return unexpected{opened.error()};
+        ctx->output_file = std::move(opened.value());
         auto prefix=detail::checkpoint_prefix(*ctx->checkpoint); if(!prefix) return unexpected{prefix.error()};
         ctx->received_indices.clear();
         for(uint64_t i=0;i<prefix.value();++i) ctx->received_indices.insert(i);
@@ -1544,14 +1833,18 @@ auto file_transfer_client::set_download_metadata(
         return {};
     }
 
-    // Pre-allocate temp file for better performance
-    std::ofstream file(ctx->temp_path, std::ios::binary);
-    if (file && file_size > 0) {
-        file.seekp(static_cast<std::streamoff>(file_size - 1));
-        file.put('\0');
+    // Open persistent handle and pre-size temp file
+    auto opened = detail::random_access_file::open_read_write(ctx->temp_path, true);
+    if (!opened) return unexpected{error{error_code::file_write_error, "Cannot allocate download temporary file"}};
+    if (file_size > 0) {
+        const std::byte zero_byte{0};
+        auto sized = opened.value()->pwrite_exact(file_size - 1, std::span<const std::byte>{&zero_byte, 1});
+        if (!sized) {
+            opened.value()->close();
+            return unexpected{error{error_code::file_write_error, "Cannot allocate download temporary file"}};
+        }
     }
-    file.close();
-    if (!file) return unexpected{error{error_code::file_write_error, "Cannot allocate download temporary file"}};
+    ctx->output_file = std::move(opened.value());
 
     return {};
 }
@@ -1581,7 +1874,7 @@ auto file_transfer_client::list_files(
     if (!frame) return unexpected{frame.error()};
     if (frame.value().type != message_type::list_response)
         return unexpected{error{error_code::invalid_configuration, "Unexpected listing response"}};
-    auto decoded = wire::decode<msg_list_response>(frame.value().payload);
+    auto decoded = wire::decode<msg_list_response>(frame.value().payload());
     if (!decoded) return unexpected{decoded.error()};
     const auto& page = decoded.value();
     auto remaining = options.offset < page.total_count ? page.total_count - options.offset : 0;
@@ -1629,26 +1922,34 @@ auto file_transfer_client::get_statistics() const -> client_statistics {
         stats = impl_->statistics;
     }
 
-    // Count active transfers from upload and download contexts
+    // Count active transfers from upload and download contexts without holding map locks over ctx->mutex
     std::size_t active_count = 0;
+    std::vector<std::shared_ptr<upload_context>> uploads;
     {
         std::lock_guard upload_lock(impl_->upload_mutex);
+        uploads.reserve(impl_->upload_contexts.size());
         for (const auto& [id, ctx] : impl_->upload_contexts) {
-            if (!ctx) continue;
-            std::lock_guard context_lock(ctx->mutex);
-            if (!is_terminal_status(to_transfer_status(ctx->state))) {
-                ++active_count;
-            }
+            if (ctx) uploads.push_back(ctx);
         }
     }
+    for (const auto& ctx : uploads) {
+        std::lock_guard context_lock(ctx->mutex);
+        if (!is_terminal_status(to_transfer_status(ctx->state))) {
+            ++active_count;
+        }
+    }
+    std::vector<std::shared_ptr<download_context>> downloads;
     {
         std::lock_guard download_lock(impl_->download_mutex);
+        downloads.reserve(impl_->download_contexts.size());
         for (const auto& [id, ctx] : impl_->download_contexts) {
-            if (!ctx) continue;
-            std::lock_guard context_lock(ctx->mutex);
-            if (!is_terminal_status(to_transfer_status(ctx->state))) {
-                ++active_count;
-            }
+            if (ctx) downloads.push_back(ctx);
+        }
+    }
+    for (const auto& ctx : downloads) {
+        std::lock_guard context_lock(ctx->mutex);
+        if (!is_terminal_status(to_transfer_status(ctx->state))) {
+            ++active_count;
         }
     }
     stats.active_transfers = active_count;
@@ -1672,23 +1973,27 @@ auto file_transfer_client::config() const -> const client_config& {
 auto file_transfer_client::get_transfer_status(uint64_t handle_id) const
     -> transfer_status {
     // Check upload contexts
+    std::shared_ptr<upload_context> upload_ctx;
     {
         std::lock_guard lock(impl_->upload_mutex);
         auto it = impl_->upload_contexts.find(handle_id);
-        if (it != impl_->upload_contexts.end() && it->second) {
-            std::lock_guard ctx_lock(it->second->mutex);
-            return to_transfer_status(it->second->state);
-        }
+        if (it != impl_->upload_contexts.end()) upload_ctx = it->second;
+    }
+    if (upload_ctx) {
+        std::lock_guard ctx_lock(upload_ctx->mutex);
+        return to_transfer_status(upload_ctx->state);
     }
 
     // Check download contexts
+    std::shared_ptr<download_context> download_ctx;
     {
         std::lock_guard lock(impl_->download_mutex);
         auto it = impl_->download_contexts.find(handle_id);
-        if (it != impl_->download_contexts.end() && it->second) {
-            std::lock_guard ctx_lock(it->second->mutex);
-            return to_transfer_status(it->second->state);
-        }
+        if (it != impl_->download_contexts.end()) download_ctx = it->second;
+    }
+    if (download_ctx) {
+        std::lock_guard ctx_lock(download_ctx->mutex);
+        return to_transfer_status(download_ctx->state);
     }
 
     return transfer_status::failed;
@@ -1697,23 +2002,27 @@ auto file_transfer_client::get_transfer_status(uint64_t handle_id) const
 auto file_transfer_client::get_transfer_progress(uint64_t handle_id) const
     -> transfer_progress_info {
     // Check upload contexts
+    std::shared_ptr<upload_context> upload_ctx;
     {
         std::lock_guard lock(impl_->upload_mutex);
         auto it = impl_->upload_contexts.find(handle_id);
-        if (it != impl_->upload_contexts.end() && it->second) {
-            std::lock_guard ctx_lock(it->second->mutex);
-            return it->second->get_progress_info();
-        }
+        if (it != impl_->upload_contexts.end()) upload_ctx = it->second;
+    }
+    if (upload_ctx) {
+        std::lock_guard ctx_lock(upload_ctx->mutex);
+        return upload_ctx->get_progress_info();
     }
 
     // Check download contexts
+    std::shared_ptr<download_context> download_ctx;
     {
         std::lock_guard lock(impl_->download_mutex);
         auto it = impl_->download_contexts.find(handle_id);
-        if (it != impl_->download_contexts.end() && it->second) {
-            std::lock_guard ctx_lock(it->second->mutex);
-            return it->second->get_progress_info();
-        }
+        if (it != impl_->download_contexts.end()) download_ctx = it->second;
+    }
+    if (download_ctx) {
+        std::lock_guard ctx_lock(download_ctx->mutex);
+        return download_ctx->get_progress_info();
     }
 
     return transfer_progress_info{};
@@ -1721,45 +2030,41 @@ auto file_transfer_client::get_transfer_progress(uint64_t handle_id) const
 
 auto file_transfer_client::pause_transfer(uint64_t handle_id) -> result<void> {
     // Try upload context first
+    std::shared_ptr<upload_context> upload_ctx;
     {
         std::lock_guard lock(impl_->upload_mutex);
         auto it = impl_->upload_contexts.find(handle_id);
-        if (it != impl_->upload_contexts.end() && it->second) {
-            std::lock_guard ctx_lock(it->second->mutex);
-            auto& ctx = it->second;
-
-            // Validate state transition
-            if (!is_valid_transition(ctx->state,
-                                     internal_transfer_state::paused)) {
-                return unexpected{error{error_code::invalid_state_transition,
-                    "Cannot pause transfer in current state: " +
-                    std::string(to_string(to_transfer_status(ctx->state)))}};
-            }
-
-            ctx->state = internal_transfer_state::paused;
-            return {};
+        if (it != impl_->upload_contexts.end()) upload_ctx = it->second;
+    }
+    if (upload_ctx) {
+        std::lock_guard ctx_lock(upload_ctx->mutex);
+        if (!is_valid_transition(upload_ctx->state,
+                                 internal_transfer_state::paused)) {
+            return unexpected{error{error_code::invalid_state_transition,
+                "Cannot pause transfer in current state: " +
+                std::string(to_string(to_transfer_status(upload_ctx->state)))}};
         }
+        upload_ctx->state = internal_transfer_state::paused;
+        return {};
     }
 
     // Try download context
+    std::shared_ptr<download_context> download_ctx;
     {
         std::lock_guard lock(impl_->download_mutex);
         auto it = impl_->download_contexts.find(handle_id);
-        if (it != impl_->download_contexts.end() && it->second) {
-            std::lock_guard ctx_lock(it->second->mutex);
-            auto& ctx = it->second;
-
-            // Validate state transition
-            if (!is_valid_transition(ctx->state,
-                                     internal_transfer_state::paused)) {
-                return unexpected{error{error_code::invalid_state_transition,
-                    "Cannot pause transfer in current state: " +
-                    std::string(to_string(to_transfer_status(ctx->state)))}};
-            }
-
-            ctx->state = internal_transfer_state::paused;
-            return {};
+        if (it != impl_->download_contexts.end()) download_ctx = it->second;
+    }
+    if (download_ctx) {
+        std::lock_guard ctx_lock(download_ctx->mutex);
+        if (!is_valid_transition(download_ctx->state,
+                                 internal_transfer_state::paused)) {
+            return unexpected{error{error_code::invalid_state_transition,
+                "Cannot pause transfer in current state: " +
+                std::string(to_string(to_transfer_status(download_ctx->state)))}};
         }
+        download_ctx->state = internal_transfer_state::paused;
+        return {};
     }
 
     return unexpected{error{error_code::transfer_not_found,
@@ -1768,47 +2073,43 @@ auto file_transfer_client::pause_transfer(uint64_t handle_id) -> result<void> {
 
 auto file_transfer_client::resume_transfer(uint64_t handle_id) -> result<void> {
     // Try upload context first
+    std::shared_ptr<upload_context> upload_ctx;
     {
         std::lock_guard lock(impl_->upload_mutex);
         auto it = impl_->upload_contexts.find(handle_id);
-        if (it != impl_->upload_contexts.end() && it->second) {
-            std::lock_guard ctx_lock(it->second->mutex);
-            auto& ctx = it->second;
-
-            // Validate state transition
-            if (!is_valid_transition(ctx->state,
-                                     internal_transfer_state::transferring)) {
-                return unexpected{error{error_code::invalid_state_transition,
-                    "Cannot resume transfer in current state: " +
-                    std::string(to_string(to_transfer_status(ctx->state)))}};
-            }
-
-            ctx->state = internal_transfer_state::transferring;
-            ctx->cv.notify_all();  // Wake up any paused workers
-            return {};
+        if (it != impl_->upload_contexts.end()) upload_ctx = it->second;
+    }
+    if (upload_ctx) {
+        std::lock_guard ctx_lock(upload_ctx->mutex);
+        if (!is_valid_transition(upload_ctx->state,
+                                 internal_transfer_state::transferring)) {
+            return unexpected{error{error_code::invalid_state_transition,
+                "Cannot resume transfer in current state: " +
+                std::string(to_string(to_transfer_status(upload_ctx->state)))}};
         }
+        upload_ctx->state = internal_transfer_state::transferring;
+        upload_ctx->cv.notify_all();  // Wake up any paused workers
+        return {};
     }
 
     // Try download context
+    std::shared_ptr<download_context> download_ctx;
     {
         std::lock_guard lock(impl_->download_mutex);
         auto it = impl_->download_contexts.find(handle_id);
-        if (it != impl_->download_contexts.end() && it->second) {
-            std::lock_guard ctx_lock(it->second->mutex);
-            auto& ctx = it->second;
-
-            // Validate state transition
-            if (!is_valid_transition(ctx->state,
-                                     internal_transfer_state::transferring)) {
-                return unexpected{error{error_code::invalid_state_transition,
-                    "Cannot resume transfer in current state: " +
-                    std::string(to_string(to_transfer_status(ctx->state)))}};
-            }
-
-            ctx->state = internal_transfer_state::transferring;
-            ctx->cv.notify_all();  // Wake up any paused workers
-            return {};
+        if (it != impl_->download_contexts.end()) download_ctx = it->second;
+    }
+    if (download_ctx) {
+        std::lock_guard ctx_lock(download_ctx->mutex);
+        if (!is_valid_transition(download_ctx->state,
+                                 internal_transfer_state::transferring)) {
+            return unexpected{error{error_code::invalid_state_transition,
+                "Cannot resume transfer in current state: " +
+                std::string(to_string(to_transfer_status(download_ctx->state)))}};
         }
+        download_ctx->state = internal_transfer_state::transferring;
+        download_ctx->cv.notify_all();  // Wake up any paused workers
+        return {};
     }
 
     return unexpected{error{error_code::transfer_not_found,
@@ -2178,22 +2479,26 @@ auto file_transfer_client::get_batch_individual_handles(uint64_t id) const -> st
 auto file_transfer_client::pause_batch(uint64_t id) -> result<void> {
     auto ctx = impl_->find_batch(id);
     if (!ctx) return unexpected{error{error_code::transfer_not_found, "Batch not found"}};
+    std::vector<uint64_t> handles;
     {
         std::lock_guard lock(ctx->mutex); ctx->paused = true;
         for (const auto& entry : ctx->entries)
-            if (entry.state == batch_entry_state::running) (void)pause_transfer(*entry.handle);
+            if (entry.state == batch_entry_state::running && entry.handle) handles.push_back(*entry.handle);
     }
+    for (auto handle : handles) (void)pause_transfer(handle);
     impl_->notify_batches(); return {};
 }
 
 auto file_transfer_client::resume_batch(uint64_t id) -> result<void> {
     auto ctx = impl_->find_batch(id);
     if (!ctx) return unexpected{error{error_code::transfer_not_found, "Batch not found"}};
+    std::vector<uint64_t> handles;
     {
         std::lock_guard lock(ctx->mutex); ctx->paused = false;
         for (const auto& entry : ctx->entries)
-            if (entry.state == batch_entry_state::running) (void)resume_transfer(*entry.handle);
+            if (entry.state == batch_entry_state::running && entry.handle) handles.push_back(*entry.handle);
     }
+    for (auto handle : handles) (void)resume_transfer(handle);
     impl_->notify_batches(); return {};
 }
 

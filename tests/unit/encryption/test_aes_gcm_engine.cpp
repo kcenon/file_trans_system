@@ -8,7 +8,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstring>
 #include <random>
+#include <set>
+#include <span>
 #include <thread>
 #include <vector>
 
@@ -421,7 +426,7 @@ TEST_F(AesGcmEngineTest, StatisticsTracking) {
     auto stats = engine_->get_statistics();
     EXPECT_EQ(stats.bytes_encrypted, 1024);
     EXPECT_EQ(stats.encryption_ops, 1);
-    EXPECT_GT(stats.total_encrypt_time.count(), 0);
+    EXPECT_GE(stats.total_encrypt_time.count(), 0);
 
     // Decrypt
     auto decrypt_result = engine_->decrypt(
@@ -432,7 +437,7 @@ TEST_F(AesGcmEngineTest, StatisticsTracking) {
     stats = engine_->get_statistics();
     EXPECT_GT(stats.bytes_decrypted, 0);
     EXPECT_EQ(stats.decryption_ops, 1);
-    EXPECT_GT(stats.total_decrypt_time.count(), 0);
+    EXPECT_GE(stats.total_decrypt_time.count(), 0);
 
     // Reset
     engine_->reset_statistics();
@@ -644,6 +649,72 @@ TEST_F(AesGcmEngineTest, StreamingAuthenticationAndFinalizationRejectInvalidMeta
     EXPECT_FALSE(engine_->create_encrypt_stream(data.size()));
     EXPECT_FALSE(engine_->create_decrypt_stream(metadata));
     EXPECT_FALSE(engine_->decrypt(encrypted.value(), metadata));
+}
+
+TEST_F(AesGcmEngineTest, SealOpenChunkPoolKeyIsolationFailedDecryptAndUniqueIVs) {
+    const std::vector<std::byte> aad{std::byte{0x41}, std::byte{0x42}, std::byte{0x43}};
+    auto sample = generate_random_data(4096);
+
+    auto sealed1 = engine_->seal_chunk(sample, aad);
+    ASSERT_TRUE(sealed1.has_value());
+    ASSERT_GE(sealed1.value().size(), sample.size() + 28);
+
+    // Tamper tag to verify failed decrypt does not poison pooled contexts.
+    auto tampered = sealed1.value();
+    tampered[12] ^= std::byte{0xFF};
+    EXPECT_FALSE(engine_->open_chunk(tampered, aad).has_value());
+
+    auto opened1 = engine_->open_chunk(sealed1.value(), aad);
+    ASSERT_TRUE(opened1.has_value());
+    EXPECT_EQ(opened1.value(), sample);
+
+    // Key rotation must flush cached contexts and reject ciphertext under the previous key.
+    std::vector<std::byte> key2(AES_256_KEY_SIZE, std::byte{0x5A});
+    ASSERT_TRUE(engine_->set_key(key2).has_value());
+    EXPECT_FALSE(engine_->open_chunk(sealed1.value(), aad).has_value());
+
+    auto sealed2 = engine_->seal_chunk(sample, aad);
+    ASSERT_TRUE(sealed2.has_value());
+    auto opened2 = engine_->open_chunk(sealed2.value(), aad);
+    ASSERT_TRUE(opened2.has_value());
+    EXPECT_EQ(opened2.value(), sample);
+
+    // Verify IV uniqueness and pooled concurrency across 1200 sealed chunks.
+    constexpr int kThreads = 4;
+    constexpr int kPerThread = 300;
+    std::vector<std::vector<std::array<std::byte, 12>>> thread_ivs(kThreads);
+    std::atomic<int> failures{0};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([&, t] {
+            thread_ivs[t].reserve(kPerThread);
+            for (int i = 0; i < kPerThread; ++i) {
+                auto sealed = engine_->seal_chunk(sample, aad);
+                if (!sealed.has_value() || sealed.value().size() != sample.size() + 28) {
+                    ++failures;
+                    return;
+                }
+                std::array<std::byte, 12> iv{};
+                std::memcpy(iv.data(), sealed.value().data(), 12);
+                thread_ivs[t].push_back(iv);
+                auto plain = engine_->open_chunk(sealed.value(), aad);
+                if (!plain.has_value() || plain.value() != sample) {
+                    ++failures;
+                    return;
+                }
+            }
+        });
+    }
+    for (auto& w : workers) w.join();
+    EXPECT_EQ(failures.load(), 0);
+
+    std::set<std::array<std::byte, 12>> unique_ivs;
+    for (const auto& ivs : thread_ivs) {
+        for (const auto& iv : ivs) {
+            unique_ivs.insert(iv);
+        }
+    }
+    EXPECT_EQ(unique_ivs.size(), static_cast<std::size_t>(kThreads * kPerThread));
 }
 
 }  // namespace

@@ -211,6 +211,11 @@ auto file_transfer_server::builder::with_checkpoint_directory(std::filesystem::p
     config_.checkpoint_directory=std::move(directory); return *this;
 }
 
+auto file_transfer_server::builder::with_pipeline_window(std::size_t window) -> builder& {
+    config_.pipeline_window = window;
+    return *this;
+}
+
 auto file_transfer_server::builder::with_transport(transfer_transport_config config) -> builder& {
     config_.transport = std::move(config); return *this;
 }
@@ -231,6 +236,10 @@ auto file_transfer_server::builder::build() -> result<file_transfer_server> {
     }
     auto chunk_validation = chunk_config{config_.chunk_size}.validate();
     if (!chunk_validation) return unexpected{chunk_validation.error()};
+    if (config_.pipeline_window == 0 || config_.pipeline_window > 64) {
+        return unexpected{error{error_code::invalid_configuration,
+                               "pipeline_window must be between 1 and 64"}};
+    }
     if (config_.cloud_config && config_.cloud_config->credentials) {
         return unexpected{error{error_code::invalid_configuration,
             "Configure credentials on the cloud storage instance before with_cloud_storage(); "
