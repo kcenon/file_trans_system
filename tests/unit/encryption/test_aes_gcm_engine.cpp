@@ -9,8 +9,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstring>
 #include <random>
 #include <set>
+#include <span>
 #include <thread>
 #include <vector>
 

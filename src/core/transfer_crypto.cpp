@@ -1,6 +1,7 @@
 #include <kcenon/file_transfer/encryption/transfer_crypto.h>
 #include <array>
 #include <atomic>
+#include <cstring>
 #ifdef FILE_TRANS_ENABLE_ENCRYPTION
 #include <kcenon/file_transfer/encryption/aes_gcm_engine.h>
 #include <kcenon/file_transfer/encryption/key_manager.h>
