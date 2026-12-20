@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <stop_token>
 #include <thread>
 #include <vector>
 
@@ -397,6 +398,43 @@ TEST_F(BandwidthLimiterTest, EdgeCase_AcquireExactBucketCapacity) {
 
     // First acquire should be immediate
     EXPECT_LT(elapsed, std::chrono::milliseconds(100));
+}
+
+TEST_F(BandwidthLimiterTest, TryAcquireOrWaitTime_ReturnsPositiveDurationWhenDepleted) {
+    bandwidth_limiter limiter(1000);  // 1000 B/s
+    EXPECT_EQ(limiter.try_acquire_or_wait_time(1000).count(), 0);
+
+    const auto wait_us = limiter.try_acquire_or_wait_time(500);
+    EXPECT_GT(wait_us.count(), 0);
+    EXPECT_LE(wait_us.count(), 550000);
+}
+
+TEST_F(BandwidthLimiterTest, AcquireCancellable_WakesImmediatelyOnStopToken) {
+    bandwidth_limiter limiter(100);  // 100 B/s
+    ASSERT_TRUE(limiter.try_acquire(100));
+
+    std::stop_source stop_src;
+    auto start = std::chrono::steady_clock::now();
+    std::atomic<bool> acquired{true};
+    std::thread waiter([&] {
+        acquired.store(limiter.acquire_cancellable(500, stop_src.get_token()));
+    });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    stop_src.request_stop();
+    waiter.join();
+
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    EXPECT_FALSE(acquired.load());
+    EXPECT_LT(elapsed, std::chrono::milliseconds(500));
+}
+
+TEST_F(BandwidthLimiterTest, AcquireCancellable_RespectsDeadlineTimeout) {
+    bandwidth_limiter limiter(100);  // 100 B/s
+    ASSERT_TRUE(limiter.try_acquire(100));
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+    EXPECT_FALSE(limiter.acquire_cancellable(500, {}, deadline));
 }
 
 }  // namespace kcenon::file_transfer::test

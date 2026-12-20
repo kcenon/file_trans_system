@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <future>
 #include <mutex>
+#include <stop_token>
 
 namespace kcenon::file_transfer {
 
@@ -71,6 +72,27 @@ public:
      * @return true if tokens acquired, false if would need to wait
      */
     [[nodiscard]] auto try_acquire(std::size_t bytes) -> bool;
+
+    /**
+     * @brief Try to acquire tokens or return exact wait time until refill
+     * @param bytes Number of bytes to acquire
+     * @return Zero duration if acquired, or positive microseconds until refill
+     */
+    [[nodiscard]] auto try_acquire_or_wait_time(std::size_t bytes)
+        -> std::chrono::microseconds;
+
+    /**
+     * @brief Acquire tokens with stop_token and deadline interruption
+     * @param bytes Number of bytes to acquire
+     * @param stop Stop token to cancel wait immediately
+     * @param deadline Maximum wait deadline
+     * @return true if tokens acquired, false if stopped or timed out
+     */
+    [[nodiscard]] auto acquire_cancellable(
+        std::size_t bytes,
+        std::stop_token stop = {},
+        std::chrono::steady_clock::time_point deadline =
+            std::chrono::steady_clock::time_point::max()) -> bool;
 
     /**
      * @brief Async version of acquire
@@ -149,7 +171,7 @@ private:
         -> std::chrono::microseconds;
 
     mutable std::mutex mutex_;
-    std::condition_variable cv_;
+    std::condition_variable_any cv_;
 
     std::atomic<std::size_t> bytes_per_second_;
     std::atomic<bool> enabled_;

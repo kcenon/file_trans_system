@@ -21,11 +21,14 @@ flags = ["-DCMAKE_BUILD_TYPE=Debug", "-DFILE_TRANS_BUILD_TESTS=ON",
          "-DFILE_TRANS_ENABLE_QUIC=OFF", "-DFILE_TRANS_ENABLE_LZ4=ON",
          "-DFILE_TRANS_ENABLE_ENCRYPTION=" + args.encryption,
          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
-for name, variable, library in (
-    ("thread_system", "THREAD_SYSTEM_LIBRARY", "lib/libThreadSystem.a"),
-    ("logger_system", "LOGGER_SYSTEM_LIBRARY", "lib/libLoggerSystem.a"),
+for name, variable, libraries in (
+    ("thread_system", "THREAD_SYSTEM_LIBRARY", ("lib/libthread_system.a", "lib/libThreadSystem.a")),
+    ("logger_system", "LOGGER_SYSTEM_LIBRARY", ("lib/liblogger_system.a", "lib/libLoggerSystem.a")),
 ):
-    flags.append("-D" + variable + "=" + str(repo.parent / name / dependency_build / library))
+    resolved = next((repo.parent / name / dependency_build / lib for lib in libraries
+                     if (repo.parent / name / dependency_build / lib).exists()),
+                    repo.parent / name / dependency_build / libraries[0])
+    flags.append("-D" + variable + "=" + str(resolved))
 if network_prefix.exists():
     existing_prefix = os.getenv("CMAKE_PREFIX_PATH", "")
     prefix_val = f"{network_prefix};{existing_prefix}" if existing_prefix else str(network_prefix)

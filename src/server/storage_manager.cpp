@@ -5,6 +5,7 @@
 
 #include "kcenon/file_transfer/server/storage_manager.h"
 #include "kcenon/file_transfer/core/checksum.h"
+#include "kcenon/file_transfer/core/file_commit.h"
 
 #include <algorithm>
 #include <chrono>
@@ -205,17 +206,40 @@ auto local_storage_backend::store_file(
     auto parent_path = target_path.parent_path();
     if (!parent_path.empty() && !std::filesystem::exists(parent_path, ec)) {
         std::filesystem::create_directories(parent_path, ec);
+        if (ec) {
+            return unexpected{error{
+                error_code::file_write_error,
+                "Failed to create target directory: " + ec.message()
+            }};
+        }
     }
 
-    // Copy file
-    std::filesystem::copy_file(file_path, target_path,
-        std::filesystem::copy_options::overwrite_existing, ec);
-
+    // Stage into a unique sibling path and publish atomically (preserving source file_path)
+    auto staging_dir = impl_->base_path / ".fts-staging";
+    std::filesystem::create_directories(staging_dir, ec);
     if (ec) {
+        return unexpected{error{
+            error_code::file_write_error,
+            "Failed to create staging directory: " + ec.message()
+        }};
+    }
+    auto staged_path = staging_dir / (transfer_id::generate().to_string() + ".tmp");
+    std::filesystem::copy_file(file_path, staged_path,
+        std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        std::error_code rm_ec;
+        std::filesystem::remove(staged_path, rm_ec);
         return unexpected{error{
             error_code::file_write_error,
             "Failed to copy file: " + ec.message()
         }};
+    }
+
+    auto committed = commit_file(staged_path, target_path, options.overwrite);
+    if (!committed) {
+        std::error_code rm_ec;
+        std::filesystem::remove(staged_path, rm_ec);
+        return unexpected{committed.error()};
     }
 
     auto end_time = std::chrono::steady_clock::now();
@@ -417,6 +441,11 @@ auto local_storage_backend::list(const list_storage_options& options)
         const auto& entry = *it;
         auto status = entry.symlink_status(ec);
         if (ec) return unexpected{error{error_code::file_read_error, ec.message()}};
+        if (std::filesystem::is_directory(status) &&
+            entry.path().filename().string().starts_with(".fts-staging")) {
+            it.disable_recursion_pending();
+            continue;
+        }
         if (!std::filesystem::is_regular_file(status)) continue;
 
         auto relative_path = std::filesystem::relative(entry.path(), impl_->base_path, ec);

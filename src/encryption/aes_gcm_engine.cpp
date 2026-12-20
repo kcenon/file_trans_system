@@ -326,42 +326,140 @@ auto aes_gcm_stream_context::is_encryption() const -> bool {
 struct aes_gcm_engine::impl {
     aes_gcm_config config;
     std::vector<std::byte> key;
+    std::atomic<bool> key_set{false};
     std::atomic<encryption_state> current_state{encryption_state::uninitialized};
     mutable std::mutex stats_mutex;
     encryption_statistics stats;
     std::function<void(const encryption_progress&)> progress_callback;
     std::atomic<uint64_t> iv_counter{0};
 
+    mutable std::mutex pool_mutex;
+    std::vector<evp_cipher_ctx_wrapper> enc_pool;
+    std::vector<evp_cipher_ctx_wrapper> dec_pool;
+    uint64_t key_generation{0};
+
     explicit impl(const aes_gcm_config& cfg) : config(cfg) {}
 
     ~impl() {
+        enc_pool.clear();
+        dec_pool.clear();
         if (config.secure_memory && !key.empty()) {
             secure_zero_memory(key.data(), key.size());
         }
     }
 
+    auto lease_enc_ctx(uint64_t& out_gen) -> result<evp_cipher_ctx_wrapper> {
+        std::vector<std::byte> key_copy;
+        {
+            std::lock_guard lock(pool_mutex);
+            if (key.empty()) {
+                return unexpected(error(error_code::not_initialized, "Key not set"));
+            }
+            out_gen = key_generation;
+            if (!enc_pool.empty()) {
+                auto ctx = std::move(enc_pool.back());
+                enc_pool.pop_back();
+                return ctx;
+            }
+            key_copy = key;
+        }
+
+        evp_cipher_ctx_wrapper ctx;
+        bool ok = ctx &&
+            EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
+            EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN,
+                                static_cast<int>(config.iv_size), nullptr) == 1 &&
+            EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr,
+                               reinterpret_cast<const unsigned char*>(key_copy.data()),
+                               nullptr) == 1;
+        if (config.secure_memory && !key_copy.empty()) {
+            secure_zero_memory(key_copy.data(), key_copy.size());
+        }
+        if (!ok) {
+            return unexpected(error(error_code::internal_error, get_openssl_error()));
+        }
+        return ctx;
+    }
+
+    void return_enc_ctx(evp_cipher_ctx_wrapper ctx, uint64_t gen) {
+        if (!ctx) return;
+        std::lock_guard lock(pool_mutex);
+        if (gen == key_generation && enc_pool.size() < 64) {
+            enc_pool.push_back(std::move(ctx));
+        }
+    }
+
+    auto lease_dec_ctx(std::size_t iv_len, uint64_t& out_gen, bool& out_poolable)
+        -> result<evp_cipher_ctx_wrapper> {
+        std::vector<std::byte> key_copy;
+        out_poolable = (iv_len == config.iv_size);
+        {
+            std::lock_guard lock(pool_mutex);
+            if (key.empty()) {
+                return unexpected(error(error_code::not_initialized, "Key not set"));
+            }
+            out_gen = key_generation;
+            if (out_poolable && !dec_pool.empty()) {
+                auto ctx = std::move(dec_pool.back());
+                dec_pool.pop_back();
+                return ctx;
+            }
+            key_copy = key;
+        }
+
+        evp_cipher_ctx_wrapper ctx;
+        bool ok = ctx &&
+            EVP_DecryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
+            EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN,
+                                static_cast<int>(iv_len), nullptr) == 1 &&
+            EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr,
+                               reinterpret_cast<const unsigned char*>(key_copy.data()),
+                               nullptr) == 1;
+        if (config.secure_memory && !key_copy.empty()) {
+            secure_zero_memory(key_copy.data(), key_copy.size());
+        }
+        if (!ok) {
+            return unexpected(error(error_code::internal_error, get_openssl_error()));
+        }
+        return ctx;
+    }
+
+    void return_dec_ctx(evp_cipher_ctx_wrapper ctx, uint64_t gen, bool poolable) {
+        if (!ctx || !poolable) return;
+        std::lock_guard lock(pool_mutex);
+        if (gen == key_generation && dec_pool.size() < 64) {
+            dec_pool.push_back(std::move(ctx));
+        }
+    }
+
+    auto generate_counter_iv_into(std::byte* dst, std::size_t len) -> bool {
+        if (len == 0) return false;
+        const std::size_t rand_len = len >= 12 ? 8 : len;
+        if (RAND_bytes(reinterpret_cast<unsigned char*>(dst), static_cast<int>(rand_len)) != 1) {
+            return false;
+        }
+        if (len >= 12) {
+            const uint64_t counter = iv_counter.fetch_add(1, std::memory_order_relaxed);
+            std::memcpy(dst + 8, &counter, 4);
+            if (len > 12) {
+                std::memset(dst + 12, 0, len - 12);
+            }
+        }
+        return true;
+    }
+
     auto generate_counter_iv() -> std::vector<std::byte> {
         std::vector<std::byte> iv(config.iv_size);
-
-        // First 8 bytes: random
-        if (RAND_bytes(reinterpret_cast<unsigned char*>(iv.data()), 8) != 1) {
+        if (!generate_counter_iv_into(iv.data(), iv.size())) {
             return {};
         }
-
-        // Last 4 bytes: counter (for uniqueness)
-        uint64_t counter = iv_counter.fetch_add(1);
-        if (iv.size() >= 12) {
-            std::memcpy(iv.data() + 8, &counter, 4);
-        }
-
         return iv;
     }
 
     auto derive_chunk_iv(uint64_t chunk_index) -> std::vector<std::byte> {
         std::vector<std::byte> iv(config.iv_size);
 
-        // Generate base IV from key hash + chunk index
-        // This ensures unique IV per chunk while being deterministic
+        // Generate base IV from random bytes + chunk index
         if (RAND_bytes(reinterpret_cast<unsigned char*>(iv.data()),
                        static_cast<int>(config.iv_size - 4)) != 1) {
             return {};
@@ -393,6 +491,152 @@ struct aes_gcm_engine::impl {
     void increment_errors() {
         std::lock_guard<std::mutex> lock(stats_mutex);
         stats.errors++;
+    }
+
+    auto encrypt_with_iv(
+        std::span<const std::byte> plaintext,
+        std::span<const std::byte> aad,
+        std::span<const std::byte> iv,
+        std::byte* ciphertext_out,
+        std::size_t& out_ciphertext_len,
+        std::byte* tag_out) -> result<void> {
+        uint64_t gen = 0;
+        auto ctx_res = lease_enc_ctx(gen);
+        if (!ctx_res) {
+            increment_errors();
+            current_state = encryption_state::error;
+            return unexpected(ctx_res.error());
+        }
+        auto ctx = std::move(ctx_res.value());
+
+        if (EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr, nullptr,
+                               reinterpret_cast<const unsigned char*>(iv.data())) != 1) {
+            increment_errors();
+            current_state = encryption_state::error;
+            return unexpected(error(error_code::internal_error, get_openssl_error()));
+        }
+
+        if (!aad.empty()) {
+            int len = 0;
+            if (EVP_EncryptUpdate(ctx.get(), nullptr, &len,
+                                  reinterpret_cast<const unsigned char*>(aad.data()),
+                                  static_cast<int>(aad.size())) != 1) {
+                increment_errors();
+                current_state = encryption_state::error;
+                return unexpected(error(error_code::internal_error, "Failed to process AAD"));
+            }
+        }
+
+        int out_len = 0;
+        if (!plaintext.empty() &&
+            EVP_EncryptUpdate(ctx.get(),
+                              reinterpret_cast<unsigned char*>(ciphertext_out),
+                              &out_len,
+                              reinterpret_cast<const unsigned char*>(plaintext.data()),
+                              static_cast<int>(plaintext.size())) != 1) {
+            increment_errors();
+            current_state = encryption_state::error;
+            return unexpected(error(error_code::internal_error, get_openssl_error()));
+        }
+
+        int final_len = 0;
+        if (EVP_EncryptFinal_ex(ctx.get(),
+                                reinterpret_cast<unsigned char*>(ciphertext_out) + out_len,
+                                &final_len) != 1) {
+            increment_errors();
+            current_state = encryption_state::error;
+            return unexpected(error(error_code::internal_error, get_openssl_error()));
+        }
+        out_ciphertext_len = static_cast<std::size_t>(out_len + final_len);
+
+        if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG,
+                                static_cast<int>(config.tag_size),
+                                tag_out) != 1) {
+            increment_errors();
+            current_state = encryption_state::error;
+            return unexpected(error(error_code::internal_error, "Failed to get auth tag"));
+        }
+
+        return_enc_ctx(std::move(ctx), gen);
+        return {};
+    }
+
+    auto decrypt_raw(
+        std::span<const std::byte> ciphertext,
+        std::span<const std::byte> iv,
+        std::span<const std::byte> tag,
+        std::span<const std::byte> aad,
+        std::byte* plaintext_out,
+        std::size_t& out_plaintext_len) -> result<void> {
+        if (iv.empty()) {
+            increment_errors();
+            current_state = encryption_state::error;
+            return unexpected(error(error_code::invalid_configuration, "Invalid IV length"));
+        }
+
+        uint64_t gen = 0;
+        bool poolable = false;
+        auto ctx_res = lease_dec_ctx(iv.size(), gen, poolable);
+        if (!ctx_res) {
+            increment_errors();
+            current_state = encryption_state::error;
+            return unexpected(ctx_res.error());
+        }
+        auto ctx = std::move(ctx_res.value());
+
+        if (EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, nullptr,
+                               reinterpret_cast<const unsigned char*>(iv.data())) != 1) {
+            increment_errors();
+            current_state = encryption_state::error;
+            return unexpected(error(error_code::internal_error, get_openssl_error()));
+        }
+
+        if (!aad.empty()) {
+            int len = 0;
+            if (EVP_DecryptUpdate(ctx.get(), nullptr, &len,
+                                  reinterpret_cast<const unsigned char*>(aad.data()),
+                                  static_cast<int>(aad.size())) != 1) {
+                increment_errors();
+                current_state = encryption_state::error;
+                return unexpected(error(error_code::internal_error, "Failed to process AAD"));
+            }
+        }
+
+        int out_len = 0;
+        if (!ciphertext.empty() &&
+            EVP_DecryptUpdate(ctx.get(),
+                              reinterpret_cast<unsigned char*>(plaintext_out),
+                              &out_len,
+                              reinterpret_cast<const unsigned char*>(ciphertext.data()),
+                              static_cast<int>(ciphertext.size())) != 1) {
+            increment_errors();
+            current_state = encryption_state::error;
+            return unexpected(error(error_code::internal_error, get_openssl_error()));
+        }
+
+        if (!tag.empty()) {
+            if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG,
+                                    static_cast<int>(tag.size()),
+                                    const_cast<std::byte*>(tag.data())) != 1) {
+                increment_errors();
+                current_state = encryption_state::error;
+                return unexpected(error(error_code::internal_error, "Failed to set auth tag"));
+            }
+        }
+
+        int final_len = 0;
+        if (EVP_DecryptFinal_ex(ctx.get(),
+                                reinterpret_cast<unsigned char*>(plaintext_out) + out_len,
+                                &final_len) != 1) {
+            increment_errors();
+            current_state = encryption_state::error;
+            return unexpected(error(error_code::chunk_checksum_error,
+                                   "Authentication failed - data may have been tampered"));
+        }
+
+        out_plaintext_len = static_cast<std::size_t>(out_len + final_len);
+        return_dec_ctx(std::move(ctx), gen, poolable);
+        return {};
     }
 };
 
@@ -426,7 +670,17 @@ auto aes_gcm_engine::set_key(std::span<const std::byte> key) -> result<void> {
                                "Invalid key size: expected 32 bytes"));
     }
 
-    impl_->key.assign(key.begin(), key.end());
+    {
+        std::lock_guard lock(impl_->pool_mutex);
+        impl_->enc_pool.clear();
+        impl_->dec_pool.clear();
+        ++impl_->key_generation;
+        if (impl_->config.secure_memory && !impl_->key.empty()) {
+            secure_zero_memory(impl_->key.data(), impl_->key.size());
+        }
+        impl_->key.assign(key.begin(), key.end());
+        impl_->key_set.store(true, std::memory_order_release);
+    }
     impl_->current_state = encryption_state::ready;
     return {};
 }
@@ -436,14 +690,21 @@ auto aes_gcm_engine::set_key(const derived_key& derived) -> result<void> {
 }
 
 auto aes_gcm_engine::has_key() const -> bool {
-    return !impl_->key.empty();
+    return impl_->key_set.load(std::memory_order_acquire);
 }
 
 void aes_gcm_engine::clear_key() {
-    if (impl_->config.secure_memory && !impl_->key.empty()) {
-        secure_zero_memory(impl_->key.data(), impl_->key.size());
+    {
+        std::lock_guard lock(impl_->pool_mutex);
+        impl_->enc_pool.clear();
+        impl_->dec_pool.clear();
+        ++impl_->key_generation;
+        if (impl_->config.secure_memory && !impl_->key.empty()) {
+            secure_zero_memory(impl_->key.data(), impl_->key.size());
+        }
+        impl_->key.clear();
+        impl_->key_set.store(false, std::memory_order_release);
     }
-    impl_->key.clear();
     impl_->current_state = encryption_state::uninitialized;
 }
 
@@ -461,18 +722,10 @@ auto aes_gcm_engine::encrypt(
     auto start_time = std::chrono::steady_clock::now();
     impl_->current_state = encryption_state::processing;
 
-    evp_cipher_ctx_wrapper ctx;
-    if (!ctx) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, "Failed to create cipher context"));
-    }
-
     encryption_result result;
     result.metadata.algorithm = encryption_algorithm::aes_256_gcm;
     result.metadata.original_size = plaintext.size();
 
-    // Generate IV
     result.metadata.iv = impl_->generate_counter_iv();
     if (result.metadata.iv.empty()) {
         impl_->increment_errors();
@@ -480,84 +733,21 @@ auto aes_gcm_engine::encrypt(
         return unexpected(error(error_code::internal_error, "Failed to generate IV"));
     }
 
-    // Store AAD
     if (!aad.empty()) {
         result.metadata.aad.assign(aad.begin(), aad.end());
     }
 
-    const EVP_CIPHER* cipher = EVP_aes_256_gcm();
-
-    // Initialize encryption
-    if (EVP_EncryptInit_ex(ctx.get(), cipher, nullptr, nullptr, nullptr) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, get_openssl_error()));
-    }
-
-    if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN,
-                            static_cast<int>(impl_->config.iv_size), nullptr) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, "Failed to set IV length"));
-    }
-
-    if (EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr,
-                           reinterpret_cast<const unsigned char*>(impl_->key.data()),
-                           reinterpret_cast<const unsigned char*>(result.metadata.iv.data())) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, get_openssl_error()));
-    }
-
-    // Process AAD
-    if (!aad.empty()) {
-        int len = 0;
-        if (EVP_EncryptUpdate(ctx.get(), nullptr, &len,
-                              reinterpret_cast<const unsigned char*>(aad.data()),
-                              static_cast<int>(aad.size())) != 1) {
-            impl_->increment_errors();
-            impl_->current_state = encryption_state::error;
-            return unexpected(error(error_code::internal_error, "Failed to process AAD"));
-        }
-    }
-
-    // Encrypt plaintext
     result.ciphertext.resize(plaintext.size() + AES_BLOCK_SIZE);
-    int out_len = 0;
-
-    if (EVP_EncryptUpdate(ctx.get(),
-                          reinterpret_cast<unsigned char*>(result.ciphertext.data()),
-                          &out_len,
-                          reinterpret_cast<const unsigned char*>(plaintext.data()),
-                          static_cast<int>(plaintext.size())) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, get_openssl_error()));
-    }
-
-    int total_len = out_len;
-
-    // Finalize encryption
-    if (EVP_EncryptFinal_ex(ctx.get(),
-                            reinterpret_cast<unsigned char*>(result.ciphertext.data()) + out_len,
-                            &out_len) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, get_openssl_error()));
-    }
-
-    total_len += out_len;
-    result.ciphertext.resize(static_cast<std::size_t>(total_len));
-
-    // Get authentication tag
     result.metadata.auth_tag.resize(impl_->config.tag_size);
-    if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG,
-                            static_cast<int>(impl_->config.tag_size),
-                            result.metadata.auth_tag.data()) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, "Failed to get auth tag"));
+
+    std::size_t ct_len = 0;
+    auto status = impl_->encrypt_with_iv(
+        plaintext, aad, result.metadata.iv,
+        result.ciphertext.data(), ct_len, result.metadata.auth_tag.data());
+    if (!status) {
+        return unexpected(status.error());
     }
+    result.ciphertext.resize(ct_len);
 
     auto end_time = std::chrono::steady_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end_time - start_time);
@@ -577,89 +767,18 @@ auto aes_gcm_engine::decrypt(
     auto start_time = std::chrono::steady_clock::now();
     impl_->current_state = encryption_state::processing;
 
-    evp_cipher_ctx_wrapper ctx;
-    if (!ctx) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, "Failed to create cipher context"));
-    }
-
-    const EVP_CIPHER* cipher = EVP_aes_256_gcm();
-
-    // Initialize decryption
-    if (EVP_DecryptInit_ex(ctx.get(), cipher, nullptr, nullptr, nullptr) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, get_openssl_error()));
-    }
-
-    if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN,
-                            static_cast<int>(metadata.iv.size()), nullptr) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, "Failed to set IV length"));
-    }
-
-    if (EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr,
-                           reinterpret_cast<const unsigned char*>(impl_->key.data()),
-                           reinterpret_cast<const unsigned char*>(metadata.iv.data())) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, get_openssl_error()));
-    }
-
-    // Process AAD
-    if (!metadata.aad.empty()) {
-        int len = 0;
-        if (EVP_DecryptUpdate(ctx.get(), nullptr, &len,
-                              reinterpret_cast<const unsigned char*>(metadata.aad.data()),
-                              static_cast<int>(metadata.aad.size())) != 1) {
-            impl_->increment_errors();
-            impl_->current_state = encryption_state::error;
-            return unexpected(error(error_code::internal_error, "Failed to process AAD"));
-        }
-    }
-
-    // Decrypt ciphertext
     decryption_result result;
     result.plaintext.resize(ciphertext.size() + AES_BLOCK_SIZE);
-    int out_len = 0;
+    std::size_t pt_len = 0;
 
-    if (EVP_DecryptUpdate(ctx.get(),
-                          reinterpret_cast<unsigned char*>(result.plaintext.data()),
-                          &out_len,
-                          reinterpret_cast<const unsigned char*>(ciphertext.data()),
-                          static_cast<int>(ciphertext.size())) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, get_openssl_error()));
+    auto status = impl_->decrypt_raw(
+        ciphertext, metadata.iv, metadata.auth_tag, metadata.aad,
+        result.plaintext.data(), pt_len);
+    if (!status) {
+        return unexpected(status.error());
     }
 
-    int total_len = out_len;
-
-    // Set expected tag
-    if (!metadata.auth_tag.empty()) {
-        if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG,
-                                static_cast<int>(metadata.auth_tag.size()),
-                                const_cast<std::byte*>(metadata.auth_tag.data())) != 1) {
-            impl_->increment_errors();
-            impl_->current_state = encryption_state::error;
-            return unexpected(error(error_code::internal_error, "Failed to set auth tag"));
-        }
-    }
-
-    // Finalize and verify tag
-    if (EVP_DecryptFinal_ex(ctx.get(),
-                            reinterpret_cast<unsigned char*>(result.plaintext.data()) + out_len,
-                            &out_len) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::chunk_checksum_error,
-                               "Authentication failed - data may have been tampered"));
-    }
-
-    total_len += out_len;
-    result.plaintext.resize(static_cast<std::size_t>(total_len));
+    result.plaintext.resize(pt_len);
     result.original_size = metadata.original_size;
 
     auto end_time = std::chrono::steady_clock::now();
@@ -735,18 +854,10 @@ auto aes_gcm_engine::encrypt_chunk(
     auto start_time = std::chrono::steady_clock::now();
     impl_->current_state = encryption_state::processing;
 
-    evp_cipher_ctx_wrapper ctx;
-    if (!ctx) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, "Failed to create cipher context"));
-    }
-
     encryption_result result;
     result.metadata.algorithm = encryption_algorithm::aes_256_gcm;
     result.metadata.original_size = chunk_data.size();
 
-    // Generate chunk-specific IV with embedded chunk index
     result.metadata.iv = impl_->derive_chunk_iv(chunk_index);
     if (result.metadata.iv.empty()) {
         impl_->increment_errors();
@@ -754,50 +865,17 @@ auto aes_gcm_engine::encrypt_chunk(
         return unexpected(error(error_code::internal_error, "Failed to generate chunk IV"));
     }
 
-    const EVP_CIPHER* cipher = EVP_aes_256_gcm();
-
-    if (EVP_EncryptInit_ex(ctx.get(), cipher, nullptr,
-                           reinterpret_cast<const unsigned char*>(impl_->key.data()),
-                           reinterpret_cast<const unsigned char*>(result.metadata.iv.data())) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, get_openssl_error()));
-    }
-
     result.ciphertext.resize(chunk_data.size() + AES_BLOCK_SIZE);
-    int out_len = 0;
-
-    if (EVP_EncryptUpdate(ctx.get(),
-                          reinterpret_cast<unsigned char*>(result.ciphertext.data()),
-                          &out_len,
-                          reinterpret_cast<const unsigned char*>(chunk_data.data()),
-                          static_cast<int>(chunk_data.size())) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, get_openssl_error()));
-    }
-
-    int total_len = out_len;
-
-    if (EVP_EncryptFinal_ex(ctx.get(),
-                            reinterpret_cast<unsigned char*>(result.ciphertext.data()) + out_len,
-                            &out_len) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, get_openssl_error()));
-    }
-
-    total_len += out_len;
-    result.ciphertext.resize(static_cast<std::size_t>(total_len));
-
     result.metadata.auth_tag.resize(impl_->config.tag_size);
-    if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG,
-                            static_cast<int>(impl_->config.tag_size),
-                            result.metadata.auth_tag.data()) != 1) {
-        impl_->increment_errors();
-        impl_->current_state = encryption_state::error;
-        return unexpected(error(error_code::internal_error, "Failed to get auth tag"));
+
+    std::size_t ct_len = 0;
+    auto status = impl_->encrypt_with_iv(
+        chunk_data, {}, result.metadata.iv,
+        result.ciphertext.data(), ct_len, result.metadata.auth_tag.data());
+    if (!status) {
+        return unexpected(status.error());
     }
+    result.ciphertext.resize(ct_len);
 
     auto end_time = std::chrono::steady_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end_time - start_time);
@@ -811,8 +889,89 @@ auto aes_gcm_engine::decrypt_chunk(
     std::span<const std::byte> encrypted_chunk,
     const encryption_metadata& metadata,
     [[maybe_unused]] uint64_t chunk_index) -> result<decryption_result> {
-    // chunk_index is unused here as IV is stored in metadata
     return decrypt(encrypted_chunk, metadata);
+}
+
+auto aes_gcm_engine::seal_chunk(
+    std::span<const std::byte> plaintext,
+    std::span<const std::byte> aad) -> result<std::vector<std::byte>> {
+    if (!has_key()) {
+        return unexpected(error(error_code::not_initialized, "Key not set"));
+    }
+
+    auto start_time = std::chrono::steady_clock::now();
+    impl_->current_state = encryption_state::processing;
+
+    const std::size_t iv_len = impl_->config.iv_size;
+    const std::size_t tag_len = impl_->config.tag_size;
+    std::vector<std::byte> sealed(iv_len + tag_len + plaintext.size() + AES_BLOCK_SIZE);
+
+    if (!impl_->generate_counter_iv_into(sealed.data(), iv_len)) {
+        impl_->increment_errors();
+        impl_->current_state = encryption_state::error;
+        return unexpected(error(error_code::internal_error, "Failed to generate IV"));
+    }
+
+    std::size_t ct_len = 0;
+    auto status = impl_->encrypt_with_iv(
+        plaintext, aad,
+        std::span<const std::byte>(sealed.data(), iv_len),
+        sealed.data() + iv_len + tag_len,
+        ct_len,
+        sealed.data() + iv_len);
+    if (!status) {
+        return unexpected(status.error());
+    }
+
+    sealed.resize(iv_len + tag_len + ct_len);
+
+    auto end_time = std::chrono::steady_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end_time - start_time);
+    impl_->update_stats_encrypt(plaintext.size(), duration);
+    impl_->current_state = encryption_state::ready;
+
+    return sealed;
+}
+
+auto aes_gcm_engine::open_chunk(
+    std::span<const std::byte> sealed,
+    std::span<const std::byte> aad) -> result<std::vector<std::byte>> {
+    if (!has_key()) {
+        return unexpected(error(error_code::not_initialized, "Key not set"));
+    }
+
+    const std::size_t iv_len = impl_->config.iv_size;
+    const std::size_t tag_len = impl_->config.tag_size;
+    if (sealed.size() < iv_len + tag_len) {
+        return unexpected(error(error_code::invalid_configuration, "Malformed sealed chunk"));
+    }
+
+    auto start_time = std::chrono::steady_clock::now();
+    impl_->current_state = encryption_state::processing;
+
+    const auto ct_span = sealed.subspan(iv_len + tag_len);
+    std::vector<std::byte> plaintext(ct_span.size() + AES_BLOCK_SIZE);
+    std::size_t pt_len = 0;
+
+    auto status = impl_->decrypt_raw(
+        ct_span,
+        sealed.subspan(0, iv_len),
+        sealed.subspan(iv_len, tag_len),
+        aad,
+        plaintext.data(),
+        pt_len);
+    if (!status) {
+        return unexpected(status.error());
+    }
+
+    plaintext.resize(pt_len);
+
+    auto end_time = std::chrono::steady_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::microseconds>(end_time - start_time);
+    impl_->update_stats_decrypt(ct_span.size(), duration);
+    impl_->current_state = encryption_state::ready;
+
+    return plaintext;
 }
 
 auto aes_gcm_engine::state() const -> encryption_state {

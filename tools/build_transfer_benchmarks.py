@@ -14,13 +14,14 @@ flags = ["-DCMAKE_BUILD_TYPE=Release", "-DFILE_TRANS_BUILD_TRANSFER_BENCHMARKS=O
          "-DFILE_TRANS_BUILD_BENCHMARKS=OFF", "-DFILE_TRANS_BUILD_TESTS=OFF",
          "-DFILE_TRANS_BUILD_EXAMPLES=OFF", "-DFILE_TRANS_ENABLE_QUIC=OFF",
          "-DFILE_TRANS_ENABLE_LZ4=ON", "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
-for name, variable, library in (
-    ("thread_system", "THREAD_SYSTEM_LIBRARY", "lib/libThreadSystem.a"),
-    ("logger_system", "LOGGER_SYSTEM_LIBRARY", "lib/libLoggerSystem.a"),
+for name, variable, libraries in (
+    ("thread_system", "THREAD_SYSTEM_LIBRARY", ("lib/libthread_system.a", "lib/libThreadSystem.a")),
+    ("logger_system", "LOGGER_SYSTEM_LIBRARY", ("lib/liblogger_system.a", "lib/libLoggerSystem.a")),
 ):
-    path = repo.parent / name / args.dependency_build / library
-    if not path.exists():
-        raise SystemExit(f"Missing {path}; run bootstrap_dependencies.py --build-directory {args.dependency_build} --build-type Release")
+    path = next((repo.parent / name / args.dependency_build / lib for lib in libraries
+                 if (repo.parent / name / args.dependency_build / lib).exists()), None)
+    if path is None:
+        raise SystemExit(f"Missing {repo.parent / name / args.dependency_build / libraries[0]}; run bootstrap_dependencies.py --build-directory {args.dependency_build} --build-type Release")
     flags.append("-D" + variable + "=" + str(path))
 network_prefix = repo.parent / "network_system" / args.dependency_build / "install"
 if not network_prefix.exists():

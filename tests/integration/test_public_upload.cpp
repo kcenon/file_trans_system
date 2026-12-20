@@ -106,4 +106,43 @@ TEST(PublicUploadDeadlineTest, SilentPeerProducesAnExplicitFailedResult) {
     EXPECT_TRUE(client.disconnect()); EXPECT_TRUE(server->stop_server().is_ok());
     std::error_code ec; std::filesystem::remove(path, ec);
 }
+
+TEST_F(PublicUploadTest, PipelineWindowValidationAndMultiWindowUploads) {
+    EXPECT_FALSE(file_transfer_client::builder().with_pipeline_window(0).build());
+    EXPECT_FALSE(file_transfer_client::builder().with_pipeline_window(65).build());
+    EXPECT_FALSE(file_transfer_server::builder().with_storage_directory(root / "bad1").with_pipeline_window(0).build());
+    EXPECT_FALSE(file_transfer_server::builder().with_storage_directory(root / "bad2").with_pipeline_window(65).build());
+
+    for (std::size_t window : {std::size_t{1}, std::size_t{4}, std::size_t{16}}) {
+        auto srv = file_transfer_server::builder()
+            .with_storage_directory(root / ("srv-" + std::to_string(window)))
+            .with_chunk_size(64 * 1024)
+            .with_pipeline_window(window)
+            .build();
+        ASSERT_TRUE(srv);
+        auto p = available_port();
+        ASSERT_TRUE(srv.value().start({"127.0.0.1", p}));
+
+        auto cli = file_transfer_client::builder()
+            .with_pipeline_window(window)
+            .with_transfer_timeout(5s)
+            .build();
+        ASSERT_TRUE(cli);
+        ASSERT_TRUE(cli.value().connect({"127.0.0.1", p}));
+
+        const auto src = source("win-" + std::to_string(window) + ".bin", 1024 * 1024, false);
+        const auto name = "remote-" + std::to_string(window) + ".bin";
+        upload_options opts;
+        opts.compression = compression_mode::none;
+        auto up = cli.value().upload_file(src, name, opts);
+        ASSERT_TRUE(up);
+        auto res = up.value().wait_for(10s);
+        ASSERT_TRUE(res);
+        ASSERT_TRUE(res.value().success) << res.value().error_message.value_or("");
+        EXPECT_EQ(checksum::sha256_file(src).value(),
+                  checksum::sha256_file(root / ("srv-" + std::to_string(window)) / name).value());
+        ASSERT_TRUE(cli.value().disconnect());
+        ASSERT_TRUE(srv.value().stop());
+    }
+}
 } // namespace kcenon::file_transfer::test

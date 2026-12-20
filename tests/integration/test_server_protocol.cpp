@@ -295,4 +295,59 @@ TEST(ServerResourceLimitTest, ExcessConnectionsAndOversizedFilesAreRejected) {
     EXPECT_EQ(server.get_statistics().active_connections, 0);
     std::error_code ec; std::filesystem::remove_all(root, ec);
 }
+
+TEST(WireCodecProtocolTest, ConstEncodeDecodeFrameViewAndStreamDecoderFeedEach) {
+    chunk original;
+    original.header.id = transfer_id::generate();
+    original.header.chunk_index = 7;
+    original.header.chunk_offset = 7 * 65536ULL;
+    original.header.original_size = 1024;
+    original.header.compressed_size = 1024;
+    original.data.assign(1024, std::byte{0x4D});
+    original.header.checksum = checksum::crc32(original.data);
+
+    const chunk& const_chunk = original;
+    const msg_chunk_ack const_ack{original.header.id.bytes, 7};
+
+    auto encoded_chunk = wire::encode(message_type::chunk_data, const_chunk);
+    auto encoded_ack = wire::encode(message_type::chunk_ack, const_ack);
+    ASSERT_TRUE(encoded_chunk);
+    ASSERT_TRUE(encoded_ack);
+
+    auto view = wire::decode_frame_view(encoded_chunk.value());
+    ASSERT_TRUE(view);
+    EXPECT_EQ(view.value().type, message_type::chunk_data);
+    chunk reused_chunk;
+    reused_chunk.data.reserve(4096);
+    const auto* pre_alloc = reused_chunk.data.data();
+    ASSERT_TRUE(wire::decode_into(view.value().payload, reused_chunk));
+    EXPECT_EQ(reused_chunk.header.chunk_index, 7ULL);
+    EXPECT_EQ(reused_chunk.data, original.data);
+    EXPECT_EQ(reused_chunk.data.data(), pre_alloc);
+
+    auto decoded_chunk = wire::decode<chunk>(view.value().payload);
+    ASSERT_TRUE(decoded_chunk);
+    EXPECT_EQ(decoded_chunk.value().header.chunk_index, 7ULL);
+    EXPECT_EQ(decoded_chunk.value().data, original.data);
+
+    std::vector<uint8_t> combined;
+    combined.insert(combined.end(), encoded_chunk.value().begin(), encoded_chunk.value().end());
+    combined.insert(combined.end(), encoded_ack.value().begin(), encoded_ack.value().end());
+
+    wire::stream_decoder decoder;
+    std::vector<message_type> types;
+    for (std::size_t i = 0; i < combined.size(); ++i) {
+        auto span = std::as_bytes(std::span{&combined[i], 1});
+        auto res = decoder.feed_each(span, [&](std::vector<uint8_t>&& raw) {
+            auto v = wire::decode_frame_view(raw);
+            if (!v) return false;
+            types.push_back(v.value().type);
+            return true;
+        });
+        ASSERT_TRUE(res);
+    }
+    ASSERT_EQ(types.size(), 2u);
+    EXPECT_EQ(types[0], message_type::chunk_data);
+    EXPECT_EQ(types[1], message_type::chunk_ack);
+}
 } // namespace kcenon::file_transfer::test
