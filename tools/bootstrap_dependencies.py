@@ -50,7 +50,17 @@ def main():
 
     definitions = {
         "thread_system": ["-DBUILD_TESTING=OFF", "-DTHREAD_BUILD_INTEGRATION_TESTS=OFF", "-DBUILD_DOCUMENTATION=OFF", "-DBUILD_WITH_LOGGER_SYSTEM=OFF"],
-        "logger_system": ["-DBUILD_TESTS=OFF", "-DBUILD_SAMPLES=OFF", "-DLOGGER_BUILD_INTEGRATION_TESTS=OFF", "-DNO_VCPKG=ON"],
+        "logger_system": [
+            "-DBUILD_TESTS=OFF",
+            "-DBUILD_SAMPLES=OFF",
+            "-DLOGGER_BUILD_INTEGRATION_TESTS=OFF",
+            "-DNO_VCPKG=ON",
+            "-DUNIFIED_USE_LOCAL=ON",
+            "-DUNIFIED_ALLOW_FETCHCONTENT_FALLBACK=OFF",
+            "-DCOMMON_BUILD_TESTS=OFF",
+            "-DCOMMON_BUILD_INTEGRATION_TESTS=OFF",
+            "-DCOMMON_BUILD_EXAMPLES=OFF",
+        ],
         "network_system": ["-DKCENON_NETWORK_ENABLE_TLS=OFF", "-DKCENON_NETWORK_STRICT_DEPS=OFF", "-DKCENON_NETWORK_BUILD_TESTS=OFF", "-DKCENON_NETWORK_BUILD_EXAMPLES=OFF", "-DKCENON_NETWORK_BUILD_BENCHMARKS=OFF"],
     }
     for name, flags in definitions.items():
@@ -62,6 +72,9 @@ def main():
             instrumentation = f"-fsanitize={args.sanitizer} -fno-omit-frame-pointer -g"
             cxx_flags.append(instrumentation)
             c_flags.append(instrumentation)
+        if name == "logger_system":
+            extra.append("-DCOMMON_SYSTEM_INCLUDE_DIR=" + str(workspace / "common_system" / "include"))
+            extra.append("-DFETCHCONTENT_SOURCE_DIR_COMMONSYSTEM=" + str(workspace / "common_system"))
         if name == "network_system":
             # Ensure network_system compiles with the same common_system Result<T> ABI as file_trans_system.
             cxx_flags.append(f"-I{workspace / 'common_system' / 'include'}")
