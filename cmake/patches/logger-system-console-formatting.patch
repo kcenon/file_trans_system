@@ -1,33 +1,50 @@
 diff --git a/src/impl/writers/console_writer.cpp b/src/impl/writers/console_writer.cpp
-index 84c2b06..7eaface 100644
+index 1f2856a..0a42fce 100644
 --- a/src/impl/writers/console_writer.cpp
 +++ b/src/impl/writers/console_writer.cpp
-@@ -37,3 +37,3 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+@@ -8,7 +8,7 @@
+ #include <kcenon/logger/core/small_string.h>
+ #include <kcenon/logger/security/integrity_policy.h>
  #include <kcenon/logger/utils/error_handling_utils.h>
 -#include <iostream>
 +#include <cstdio>
  #include <iomanip>
-@@ -69,4 +69,8 @@ common::VoidResult console_writer::write_entry_impl(const log_entry& entry) {
-
--        auto& stream = (use_stderr_ || level <= common::interfaces::log_level::error)
+ #include <cstdlib>
+ #include <sstream>
+@@ -48,11 +48,12 @@ common::VoidResult console_writer::write(const log_entry& entry) {
+         // Convert logger_system::log_level to common::interfaces::log_level for comparison
+         auto level = static_cast<common::interfaces::log_level>(static_cast<int>(entry.level));
+ 
+-        // Route error/fatal to stderr; everything less severe to stdout.
+-        // log_level values are ordered by severity (trace=0 ... fatal=5),
+-        // so >= error selects the high-severity bucket.
+-        auto& stream = (use_stderr_ || level >= common::interfaces::log_level::error)
 -                       ? std::cerr : std::cout;
 +        // Each writer has its own mutex; global iostream formatting state is
 +        // shared across all writers. Format locally and atomically emit one
 +        // record through the C stream's internal lock.
-+        auto* output = (use_stderr_ || level <= common::interfaces::log_level::error)
++        auto* output = (use_stderr_ || level >= common::interfaces::log_level::error)
 +                       ? stderr : stdout;
 +        std::ostringstream stream;
-
-@@ -105,4 +109,6 @@ common::VoidResult console_writer::write_entry_impl(const log_entry& entry) {
-
+ 
+         if (use_color()) {
+             // Simple color mapping based on level
+@@ -96,18 +97,20 @@ common::VoidResult console_writer::write(const log_entry& entry) {
+ 
+         stream << '\n';
+ 
 -        // Verify stream state
 -        return utils::check_stream_state(stream, "console write");
-+        auto formatted = stream.str();
-+        if (std::fwrite(formatted.data(), 1, formatted.size(), output) != formatted.size())
++        const auto text = stream.str();
++        if (std::fwrite(text.data(), 1, text.size(), output) != text.size()) {
 +            return make_logger_void_result(logger_error_code::processing_failed, "Console write failed");
++        }
 +        return common::ok();
      }, logger_error_code::processing_failed);
-@@ -113,6 +119,5 @@ common::VoidResult console_writer::flush_impl() {
+ }
+ 
+ common::VoidResult console_writer::flush() {
+     std::lock_guard<std::mutex> lock(mutex_);
      return utils::try_write_operation([&]() -> common::VoidResult {
 -        std::cout.flush();
 -        std::cerr.flush();
@@ -37,3 +54,14 @@ index 84c2b06..7eaface 100644
 +        const auto err = std::fflush(stderr);
 +        if (out != 0 || err != 0) {
              return make_logger_void_result(logger_error_code::flush_timeout, "Console flush failed");
+         }
+ 
+@@ -116,7 +119,7 @@ common::VoidResult console_writer::flush() {
+ }
+ 
+ bool console_writer::is_healthy() const {
+-    return std::cout.good() && std::cerr.good();
++    return !std::ferror(stdout) && !std::ferror(stderr);
+ }
+ 
+ void console_writer::set_use_stderr(bool use_stderr) {

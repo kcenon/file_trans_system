@@ -115,6 +115,86 @@ auto bandwidth_limiter::try_acquire(std::size_t bytes) -> bool {
     return false;
 }
 
+auto bandwidth_limiter::try_acquire_or_wait_time(std::size_t bytes)
+    -> std::chrono::microseconds {
+    if (bytes == 0 || !enabled_.load(std::memory_order_relaxed)) {
+        return std::chrono::microseconds::zero();
+    }
+
+    std::lock_guard lock(mutex_);
+    if (!enabled_.load(std::memory_order_relaxed)) {
+        return std::chrono::microseconds::zero();
+    }
+
+    refill_tokens();
+
+    if (tokens_ >= static_cast<double>(bytes)) {
+        tokens_ -= static_cast<double>(bytes);
+        return std::chrono::microseconds::zero();
+    }
+
+    return calculate_wait_time(bytes);
+}
+
+auto bandwidth_limiter::acquire_cancellable(
+    std::size_t bytes,
+    std::stop_token stop,
+    std::chrono::steady_clock::time_point deadline) -> bool {
+    if (bytes == 0 || !enabled_.load(std::memory_order_relaxed)) {
+        return !stop.stop_requested();
+    }
+
+    std::unique_lock lock(mutex_);
+    while (bytes > 0 && enabled_.load(std::memory_order_relaxed)) {
+        if (stop.stop_requested()) {
+            return false;
+        }
+
+        const auto step = std::min(bytes, std::max<std::size_t>(1, static_cast<std::size_t>(capacity_)));
+        refill_tokens();
+
+        if (tokens_ >= static_cast<double>(step)) {
+            tokens_ -= static_cast<double>(step);
+            bytes -= step;
+            continue;
+        }
+
+        auto wait_time = calculate_wait_time(step);
+        if (wait_time <= std::chrono::microseconds::zero()) {
+            tokens_ -= static_cast<double>(step);
+            bytes -= step;
+            continue;
+        }
+
+        if (deadline != std::chrono::steady_clock::time_point::max()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                return false;
+            }
+            const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - now);
+            wait_time = std::min(wait_time, std::max(std::chrono::microseconds{1}, remaining));
+        }
+
+        cv_.wait_for(lock, stop, wait_time, [this, step] {
+            refill_tokens();
+            return tokens_ >= static_cast<double>(step) ||
+                   !enabled_.load(std::memory_order_relaxed);
+        });
+
+        if (stop.stop_requested()) {
+            return false;
+        }
+        if (deadline != std::chrono::steady_clock::time_point::max() &&
+            std::chrono::steady_clock::now() >= deadline &&
+            tokens_ < static_cast<double>(step) &&
+            enabled_.load(std::memory_order_relaxed)) {
+            return false;
+        }
+    }
+
+    return !stop.stop_requested();
+}
+
 auto bandwidth_limiter::acquire_async(std::size_t bytes) -> std::future<void> {
     return std::async(std::launch::async, [this, bytes] { acquire(bytes); });
 }
@@ -221,8 +301,8 @@ auto bandwidth_limiter::calculate_wait_time(std::size_t bytes) const
     }
 
     double seconds = needed / rate;
-    auto microseconds = static_cast<int64_t>(seconds * 1'000'000.0);
-    return std::chrono::microseconds(microseconds);
+    auto microseconds = static_cast<int64_t>(std::ceil(seconds * 1'000'000.0));
+    return std::chrono::microseconds(std::max<int64_t>(1, microseconds));
 }
 
 // scoped_bandwidth_acquire implementation

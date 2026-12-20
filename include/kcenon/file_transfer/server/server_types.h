@@ -154,8 +154,12 @@ struct server_config {
     storage_mode storage = storage_mode::local_only;  ///< Storage mode
     std::optional<cloud_storage_server_config> cloud_config;  ///< Cloud configuration
 
+    // Pipelining settings
+    std::size_t pipeline_window = 16;      ///< Maximum in-flight chunks per non-resumable download [1, 64]
+
     [[nodiscard]] auto is_valid() const -> bool {
         if (max_connections == 0) return false;
+        if (pipeline_window == 0 || pipeline_window > 64) return false;
 
         switch (storage) {
             case storage_mode::local_only:

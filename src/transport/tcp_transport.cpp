@@ -6,11 +6,14 @@
 #include "kcenon/file_transfer/transport/tcp_transport.h"
 #include "kcenon/file_transfer/core/logging.h"
 
+#include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <queue>
 #include <thread>
 
 #include <kcenon/network/core/messaging_client.h>
+#include <kcenon/network/observability.h>
 
 namespace kcenon::file_transfer {
 
@@ -40,11 +43,13 @@ struct tcp_transport::impl {
     std::condition_variable receive_cv;
     std::queue<std::vector<std::byte>> receive_queue;
 
+    kcenon::network::runtime_metrics network_metrics;
+    std::atomic<std::uint64_t> queued_bytes{0};
     std::shared_ptr<kcenon::network::core::messaging_client> network_client;
 
     explicit impl(tcp_transport_config cfg) : config(std::move(cfg)) {
         network_client = std::make_shared<kcenon::network::core::messaging_client>(
-            "tcp_transport");
+            "tcp_transport", &network_metrics);
     }
 
     void set_state(transport_state new_state) {
@@ -146,6 +151,9 @@ auto tcp_transport::connect_cancellable(const endpoint& remote, std::chrono::mil
     conn_result.remote_port = remote.port;
 
     { std::lock_guard lock(impl_->connect_mutex); impl_->connected = false; impl_->connect_error.clear(); }
+    impl_->queued_bytes.store(
+        impl_->network_metrics.bytes_sent.load(std::memory_order_acquire),
+        std::memory_order_release);
     impl_->network_client->set_connected_callback([this] {
         std::lock_guard lock(impl_->connect_mutex); impl_->connected = true; impl_->connect_cv.notify_all();
     });
@@ -162,9 +170,8 @@ auto tcp_transport::connect_cancellable(const endpoint& remote, std::chrono::mil
     // Setup receive callback for received data
     impl_->network_client->set_receive_callback(
         [this](const std::vector<std::uint8_t>& data) {
-            std::vector<std::byte> byte_data(data.size());
-            std::transform(data.begin(), data.end(), byte_data.begin(),
-                [](std::uint8_t b) { return std::byte{b}; });
+            const auto* src = reinterpret_cast<const std::byte*>(data.data());
+            std::vector<std::byte> byte_data(src, src + data.size());
 
             if (!impl_->config.event_delivery_only) {
                 std::lock_guard lock(impl_->receive_mutex);
@@ -176,7 +183,11 @@ auto tcp_transport::connect_cancellable(const endpoint& remote, std::chrono::mil
             if (impl_->event_callback) {
                 transport_event_data event_data;
                 event_data.event = transport_event::data_received;
-                event_data.data = byte_data;
+                if (impl_->config.event_delivery_only) {
+                    event_data.data = std::move(byte_data);
+                } else {
+                    event_data.data = byte_data;
+                }
                 impl_->event_callback(event_data);
             }
         });
@@ -226,6 +237,17 @@ auto tcp_transport::disconnect() -> result<void> {
     FT_LOG_INFO(log_category::transfer, "TCP transport disconnecting");
     impl_->set_state(transport_state::disconnecting);
 
+    // Wait briefly for asynchronous packets already handed to network_client
+    // (such as trailing chunk_ack / download_ack frames) to be written to the
+    // socket before stop_client() cancels the event loop and clears its queue.
+    const auto target_sent = impl_->queued_bytes.load(std::memory_order_acquire);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(50);
+    while (impl_->network_client->is_connected() &&
+           impl_->network_metrics.bytes_sent.load(std::memory_order_acquire) < target_sent &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+
     auto result = impl_->network_client->stop_client();
     if (result.is_err()) {
         impl_->increment_errors();
@@ -265,10 +287,9 @@ auto tcp_transport::send(
         return 0;
     }
 
-    // Convert to uint8_t vector
-    std::vector<std::uint8_t> send_data(data.size());
-    std::transform(data.begin(), data.end(), send_data.begin(),
-        [](std::byte b) { return static_cast<std::uint8_t>(b); });
+    // Convert to uint8_t vector without zero-fill
+    const auto* src = reinterpret_cast<const std::uint8_t*>(data.data());
+    std::vector<std::uint8_t> send_data(src, src + data.size());
 
     auto result = impl_->network_client->send_packet(std::move(send_data));
     if (result.is_err()) {
@@ -277,6 +298,7 @@ auto tcp_transport::send(
             "Send failed: " + result.error().message}};
     }
 
+    impl_->queued_bytes.fetch_add(data.size(), std::memory_order_release);
     impl_->update_send_stats(data.size());
 
     if (options.on_progress) {

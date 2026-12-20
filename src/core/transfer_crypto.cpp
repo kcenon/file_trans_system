@@ -1,5 +1,7 @@
 #include <kcenon/file_transfer/encryption/transfer_crypto.h>
+#include <array>
 #include <atomic>
+#include <cstring>
 #ifdef FILE_TRANS_ENABLE_ENCRYPTION
 #include <kcenon/file_transfer/encryption/aes_gcm_engine.h>
 #include <kcenon/file_transfer/encryption/key_manager.h>
@@ -12,11 +14,30 @@
 namespace kcenon::file_transfer {
 namespace {
 auto unavailable() -> error { return {error_code::invalid_configuration, "Transfer encryption requires crypto support and a configured key"}; }
-auto chunk_aad(const chunk& data) -> std::vector<std::byte> {
-    auto h = data.header; wire::writer writer;
-    writer(h.id.bytes, h.chunk_index, h.chunk_offset, h.original_size, h.compressed_size, h.checksum, h.flags);
-    std::vector<std::byte> bytes; for (auto b : writer.data) bytes.push_back(std::byte{b}); return bytes;
+
+#ifdef FILE_TRANS_ENABLE_ENCRYPTION
+template<class T>
+void write_be(std::byte* dst, T value) noexcept {
+    using U = std::make_unsigned_t<T>;
+    const auto raw = static_cast<U>(value);
+    for (std::size_t i = 0; i < sizeof(T); ++i) {
+        dst[i] = static_cast<std::byte>((raw >> ((sizeof(T) - 1 - i) * 8)) & 0xFFU);
+    }
 }
+
+auto chunk_aad(const chunk& data) -> std::array<std::byte, 45> {
+    std::array<std::byte, 45> bytes{};
+    const auto& h = data.header;
+    std::memcpy(bytes.data(), h.id.bytes.data(), 16);
+    write_be(bytes.data() + 16, h.chunk_index);
+    write_be(bytes.data() + 24, h.chunk_offset);
+    write_be(bytes.data() + 32, h.original_size);
+    write_be(bytes.data() + 36, h.compressed_size);
+    write_be(bytes.data() + 40, h.checksum);
+    bytes[44] = static_cast<std::byte>(static_cast<uint8_t>(h.flags));
+    return bytes;
+}
+#endif
 }
 struct transfer_crypto::impl {
 #ifdef FILE_TRANS_ENABLE_ENCRYPTION
@@ -106,12 +127,11 @@ auto transfer_crypto::seal(chunk& data) -> result<void> {
         return unexpected{error{error_code::file_too_large, "Encrypted transfer exceeds nonce/size limits"}};
     data.header.flags |= chunk_flags::encrypted;
     data.header.compressed_size = static_cast<uint32_t>(data.data.size() + 28);
-    auto encrypted = impl_->engine->encrypt(data.data, chunk_aad(data));
-    if (!encrypted) return unexpected{encrypted.error()};
-    auto& value = encrypted.value();
-    data.data = std::move(value.metadata.iv);
-    data.data.insert(data.data.end(), value.metadata.auth_tag.begin(), value.metadata.auth_tag.end());
-    data.data.insert(data.data.end(), value.ciphertext.begin(), value.ciphertext.end()); return {};
+    auto aad = chunk_aad(data);
+    auto sealed = impl_->engine->seal_chunk(data.data, aad);
+    if (!sealed) return unexpected{sealed.error()};
+    data.data = std::move(sealed.value());
+    return {};
 #else
     (void)data; return unexpected{unavailable()};
 #endif
@@ -120,14 +140,13 @@ auto transfer_crypto::open(chunk& data) -> result<void> {
 #ifdef FILE_TRANS_ENABLE_ENCRYPTION
     if (!is_encrypted(data.header.flags) || data.data.size() < 28 || data.header.compressed_size != data.data.size())
         return unexpected{error{error_code::invalid_configuration, "Missing or malformed encrypted chunk"}};
-    encryption_metadata metadata; metadata.algorithm = encryption_algorithm::aes_256_gcm;
-    metadata.iv.assign(data.data.begin(), data.data.begin() + 12);
-    metadata.auth_tag.assign(data.data.begin() + 12, data.data.begin() + 28);
-    metadata.aad = chunk_aad(data); metadata.original_size = data.data.size() - 28;
-    auto decrypted = impl_->engine->decrypt(std::span{data.data}.subspan(28), metadata);
-    if (!decrypted) return unexpected{decrypted.error()};
-    data.data = std::move(decrypted.value().plaintext); data.header.flags &= ~chunk_flags::encrypted;
-    data.header.compressed_size = static_cast<uint32_t>(data.data.size()); return {};
+    auto aad = chunk_aad(data);
+    auto opened = impl_->engine->open_chunk(data.data, aad);
+    if (!opened) return unexpected{opened.error()};
+    data.data = std::move(opened.value());
+    data.header.flags &= ~chunk_flags::encrypted;
+    data.header.compressed_size = static_cast<uint32_t>(data.data.size());
+    return {};
 #else
     (void)data; return unexpected{unavailable()};
 #endif

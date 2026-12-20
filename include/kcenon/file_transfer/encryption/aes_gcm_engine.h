@@ -175,6 +175,15 @@ public:
         const encryption_metadata& metadata,
         uint64_t chunk_index) -> result<decryption_result> override;
 
+    // Single-buffer chunk seal/open: [IV | auth_tag | ciphertext]
+    [[nodiscard]] auto seal_chunk(
+        std::span<const std::byte> plaintext,
+        std::span<const std::byte> aad = {}) -> result<std::vector<std::byte>>;
+
+    [[nodiscard]] auto open_chunk(
+        std::span<const std::byte> sealed,
+        std::span<const std::byte> aad = {}) -> result<std::vector<std::byte>>;
+
     // ========================================================================
     // State and Statistics
     // ========================================================================

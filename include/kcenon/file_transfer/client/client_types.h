@@ -96,6 +96,9 @@ struct client_config {
     bool enable_encryption = false;        ///< Enable encryption for transfers
     std::string encryption_password;       ///< Password for key derivation (if set)
     std::vector<std::byte> encryption_key; ///< Raw encryption key (32 bytes for AES-256)
+
+    // Pipelining settings
+    std::size_t pipeline_window = 16;      ///< Maximum in-flight chunks per non-resumable transfer [1, 64]
 };
 
 /**
