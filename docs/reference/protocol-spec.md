@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-039"
+doc_title: "Protocol Specification"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Protocol Specification
 
 Wire protocol specification for the **file_trans_system** library.
@@ -57,23 +67,12 @@ Cipher Suites:
 
 ### Message Frame Structure
 
-```
-┌────────────────────────────────────────────────────────────────┐
-│                      Protocol Frame (v0.2)                      │
-├────────────────────────────────────────────────────────────────┤
-│ PREFIX (Magic)  │ 4 bytes: 0x46545331 ("FTS1")                  │
-├────────────────────────────────────────────────────────────────┤
-│ Message Type    │ 1 byte                                        │
-├────────────────────────────────────────────────────────────────┤
-│ Payload Length  │ 4 bytes (big-endian, unsigned)                │
-├────────────────────────────────────────────────────────────────┤
-│ Payload         │ Variable length (0 to 2^32-1 bytes)           │
-├────────────────────────────────────────────────────────────────┤
-│ POSTFIX         │ 4 bytes: Checksum (2B) + Length Echo (2B)     │
-└────────────────────────────────────────────────────────────────┘
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/message-frame-format-dark.svg">
+  <img src="../assets/diagrams/message-frame-format.svg" alt="FTS1 Wire Frame and CHUNK_DATA Payload Layout">
+</picture>
 
-Total frame overhead: 13 bytes
-```
+Total frame overhead: 13 bytes (`0x46545331` `"FTS1"` 4B prefix + 1B message type + 4B big-endian payload length + 4B postfix checksum/length_echo), validated via `protocol_codec::decode_frame_view()` (`#209`).
 
 ### Byte Layout
 

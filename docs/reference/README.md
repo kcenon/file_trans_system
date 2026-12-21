@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-023"
+doc_title: "Reference Documentation"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Reference Documentation
 
 Detailed technical reference documentation index for **file_trans_system**.
@@ -96,7 +106,7 @@ auto files = client->list_files();
 |--------|----------|
 | common_system | **Yes** |
 | thread_system | **Yes** |
-| logger_system | **Yes** |
+| logger_system | Optional (ON by default) |
 | container_system | **Yes** |
 | network_system | **Yes** |
 

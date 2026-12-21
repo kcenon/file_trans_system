@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-006"
+doc_title: "File Transfer System - Software Design Specification"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # File Transfer System - Software Design Specification
 
 ## Document Information

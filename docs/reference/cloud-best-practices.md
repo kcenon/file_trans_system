@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-025"
+doc_title: "Cloud Storage Best Practices"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Cloud Storage Best Practices
 
 This guide covers best practices for using cloud storage in the File Transfer System.

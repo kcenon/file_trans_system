@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-ARCH-004"
+doc_title: "Pipeline Architecture Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "ARCH"
+---
+
 # Pipeline Architecture Guide
 
 Detailed guide to the multi-stage pipeline architecture in **file_trans_system**.
@@ -22,109 +32,14 @@ The file_trans_system uses a **pipeline architecture** to maximize throughput th
 
 ## Architecture Diagram
 
-### Upload Pipeline (Client → Server)
+### Bidirectional Upload & Download Pipeline (#207–#209)
 
-```
-┌─────────────────────────────────────────────────────────────────────────────────┐
-│                         UPLOAD PIPELINE (Client Side)                            │
-│                                                                                  │
-│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐  │
-│  │  File Read   │───▶│    Chunk     │───▶│     LZ4      │───▶│   Network    │  │
-│  │    Stage     │    │   Assembly   │    │  Compress    │    │    Send      │  │
-│  │  (io_read)   │    │(chunk_process)│   │(compression) │    │  (network)   │  │
-│  └──────────────┘    └──────────────┘    └──────────────┘    └──────────────┘  │
-│        │                   │                   │                   │            │
-│        ▼                   ▼                   ▼                   ▼            │
-│  ┌──────────────────────────────────────────────────────────────────────────┐  │
-│  │                    typed_thread_pool<pipeline_stage>                      │  │
-│  │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐   │  │
-│  │  │  IO      │  │  IO      │  │  Compute │  │  Compute │  │ Network  │   │  │
-│  │  │ Worker 1 │  │ Worker 2 │  │ Worker 1 │  │ Worker 2 │  │ Worker 1 │   │  │
-│  │  └──────────┘  └──────────┘  └──────────┘  └──────────┘  └──────────┘   │  │
-│  └──────────────────────────────────────────────────────────────────────────┘  │
-│                                                                                  │
-│  Stage Queues (Backpressure):                                                   │
-│  ┌────────────┐  ┌────────────┐  ┌────────────┐  ┌────────────┐               │
-│  │ read_queue │─▶│chunk_queue │─▶│ comp_queue │─▶│ send_queue │───────────┐   │
-│  │   (16)     │  │   (16)     │  │   (32)     │  │   (64)     │           │   │
-│  └────────────┘  └────────────┘  └────────────┘  └────────────┘           │   │
-└───────────────────────────────────────────────────────────────────────────│───┘
-                                                                            │
-                                        ════════════════════════════════════╪════
-                                                     NETWORK                │
-                                        ════════════════════════════════════╪════
-                                                                            │
-┌───────────────────────────────────────────────────────────────────────────│───┐
-│                         UPLOAD PIPELINE (Server Side)                     │   │
-│                                                                           │   │
-│  Stage Queues (Backpressure):                                             │   │
-│  ┌────────────┐  ┌────────────┐  ┌────────────┐  ┌────────────┐           │   │
-│  │ recv_queue │◀─│decomp_queue│◀─│assem_queue │◀─│write_queue │◀──────────┘   │
-│  │   (64)     │  │   (32)     │  │   (16)     │  │   (16)     │               │
-│  └────────────┘  └────────────┘  └────────────┘  └────────────┘               │
-│        │                   │                   │                   │          │
-│        ▼                   ▼                   ▼                   ▼          │
-│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐│
-│  │   Network    │───▶│     LZ4      │───▶│    Chunk     │───▶│  File Write  ││
-│  │   Receive    │    │  Decompress  │    │   Assembly   │    │    Stage     ││
-│  │  (network)   │    │(compression) │    │(chunk_process)│   │  (io_write)  ││
-│  └──────────────┘    └──────────────┘    └──────────────┘    └──────────────┘│
-│                                                                               │
-│                           SERVER STORAGE                                      │
-│  ┌─────────────────────────────────────────────────────────────────────────┐ │
-│  │  /storage/files/uploaded_file.dat                                        │ │
-│  └─────────────────────────────────────────────────────────────────────────┘ │
-└───────────────────────────────────────────────────────────────────────────────┘
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/diagrams/upload-download-pipeline-dark.svg">
+  <img src="../assets/diagrams/upload-download-pipeline.svg" alt="Bidirectional Upload and Download Pipeline">
+</picture>
 
-### Download Pipeline (Server → Client)
-
-```
-┌───────────────────────────────────────────────────────────────────────────────┐
-│                        DOWNLOAD PIPELINE (Server Side)                         │
-│                                                                                │
-│                           SERVER STORAGE                                       │
-│  ┌─────────────────────────────────────────────────────────────────────────┐  │
-│  │  /storage/files/requested_file.dat                                       │  │
-│  └─────────────────────────────────────────────────────────────────────────┘  │
-│                                                                                │
-│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐ │
-│  │  File Read   │───▶│    Chunk     │───▶│     LZ4      │───▶│   Network    │ │
-│  │    Stage     │    │   Assembly   │    │  Compress    │    │    Send      │ │
-│  │  (io_read)   │    │(chunk_process)│   │(compression) │    │  (network)   │ │
-│  └──────────────┘    └──────────────┘    └──────────────┘    └──────────────┘ │
-│        │                   │                   │                   │           │
-│  ┌────────────┐  ┌────────────┐  ┌────────────┐  ┌────────────┐    │           │
-│  │ read_queue │─▶│chunk_queue │─▶│ comp_queue │─▶│ send_queue │────┼──────┐    │
-│  │   (16)     │  │   (16)     │  │   (32)     │  │   (64)     │    │      │    │
-│  └────────────┘  └────────────┘  └────────────┘  └────────────┘    │      │    │
-└────────────────────────────────────────────────────────────────────│──────│────┘
-                                                                     │      │
-                                        ═════════════════════════════╪══════╪════
-                                                     NETWORK         │      │
-                                        ═════════════════════════════╪══════╪════
-                                                                     │      │
-┌────────────────────────────────────────────────────────────────────│──────│────┐
-│                        DOWNLOAD PIPELINE (Client Side)             │      │    │
-│                                                                    │      │    │
-│  ┌────────────┐  ┌────────────┐  ┌────────────┐  ┌────────────┐   │      │    │
-│  │ recv_queue │◀─│decomp_queue│◀─│assem_queue │◀─│write_queue │◀──┴──────┘    │
-│  │   (64)     │  │   (32)     │  │   (16)     │  │   (16)     │               │
-│  └────────────┘  └────────────┘  └────────────┘  └────────────┘               │
-│        │                   │                   │                   │          │
-│        ▼                   ▼                   ▼                   ▼          │
-│  ┌──────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐│
-│  │   Network    │───▶│     LZ4      │───▶│    Chunk     │───▶│  File Write  ││
-│  │   Receive    │    │  Decompress  │    │   Assembly   │    │    Stage     ││
-│  │  (network)   │    │(compression) │    │(chunk_process)│   │  (io_write)  ││
-│  └──────────────┘    └──────────────┘    └──────────────┘    └──────────────┘│
-│                                                                               │
-│                           CLIENT LOCAL                                        │
-│  ┌─────────────────────────────────────────────────────────────────────────┐ │
-│  │  /downloads/requested_file.dat                                           │ │
-│  └─────────────────────────────────────────────────────────────────────────┘ │
-└───────────────────────────────────────────────────────────────────────────────┘
-```
+With optimizations `#207`–`#209`, the pipeline executes across a shared `kcenon::thread::thread_pool` (`4..16` workers) governed by `detail::pipeline_admission` (`64` chunks, `64 MiB` global, `32 MiB` per transfer), configurable sliding-window pipelining (`pipeline_window` default `16`, range `[1, 64]`) capped at `768 KiB` in-flight wire bytes per connection (`8 MiB` server receive budget), persistent `detail::random_access_file` handles, `.fts-staging-<id>` atomic `commit_file()`, streaming `sha256_hasher`, and `decode_frame_view()` zero-copy framing.
 
 ---
 
@@ -364,21 +279,21 @@ Per connection: ~64MB maximum
 
 ---
 
-## typed_thread_pool Integration
+## `kcenon::thread::thread_pool` Integration
 
-### Stage-Based Job Routing
+### Shared Thread Pool Execution
 
-The pipeline uses `typed_thread_pool` from thread_system for stage-specific worker pools:
+The server pipeline runs on `kcenon::thread::thread_pool` (`4..16` workers) with bounded `detail::pipeline_admission` reservations (`64` chunks, `64 MiB` global, `32 MiB` per transfer) and non-blocking stage handoffs (`#207`):
 
 ```cpp
-// Create typed thread pool with stage types
-auto pool = std::make_unique<thread::typed_thread_pool<pipeline_stage>>();
-
-// Configure workers per stage
-pool->add_workers(pipeline_stage::io_read, config.io_read_workers);
-pool->add_workers(pipeline_stage::compression, config.compression_workers);
-pool->add_workers(pipeline_stage::network, config.network_workers);
-pool->add_workers(pipeline_stage::io_write, config.io_write_workers);
+// Create shared thread_pool for pipeline workers
+auto pool = std::make_shared<kcenon::thread::thread_pool>("server_pipeline_pool");
+for (std::size_t i = 0; i < total_threads; ++i) {
+    auto worker = std::make_unique<kcenon::thread::thread_worker>();
+    worker->set_job_queue(pool->get_job_queue());
+    pool->enqueue(std::move(worker));
+}
+pool->start();
 ```
 
 ### Pipeline Job Types

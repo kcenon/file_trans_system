@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-018"
+doc_title: "Pipeline capacity and shutdown"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Pipeline capacity and shutdown
 
 Issue #188 replaces unused stage queues with admission limits on the actual shared thread-pool path. Every accepted chunk owns one reservation from its first job through its last callback. Stage handoffs move that reservation and never wait for another slot. Thus one worker can run every stage without waiting for work queued behind itself.
@@ -62,5 +72,5 @@ and reentrant submission, oversized stream headers, coalesced delivery, and 100
 simultaneous public uploads of 1 MiB uncompressed files with independent hashes.
 The last test failed before the receive-admission fix and now passes.
 
-The [2026-10-15 follow-up report](../validation/FOLLOWUP_176_190.md) records the
-subsequent full sanitizer/coverage matrix and unchanged Release remeasurement.
+The [archived 2026-10-15 follow-up report](../archive/validation/FOLLOWUP_176_190.md) records the
+subsequent sanitizer/coverage matrix; current Tier 0–4 verification and `#207–#209` sliding-window bounds are in [../performance/BASELINE.md](../performance/BASELINE.md).

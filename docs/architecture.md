@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-ARCH-002"
+doc_title: "Architecture Overview"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "ARCH"
+---
+
 # Architecture Overview
 
 This document provides a comprehensive overview of the **file_trans_system** architecture, including system layers, component relationships, and design patterns.
@@ -34,60 +44,17 @@ file_trans_system is a high-performance file transfer library built on a **clien
 
 ### High-Level Architecture
 
-```
-┌───────────────────────────────────────────────────────────────────────────────────┐
-│                                 SERVER LAYER                                       │
-│                                                                                    │
-│  ┌─────────────────────────────────────────────────────────────────────────────┐  │
-│  │                          file_transfer_server                                │  │
-│  │                                                                              │  │
-│  │  ┌─────────────────────┐  ┌─────────────────────┐  ┌─────────────────────┐  │  │
-│  │  │   storage_manager   │  │ connection_manager  │  │  server_pipeline    │  │  │
-│  │  │                     │  │                     │  │                     │  │  │
-│  │  │  ├ file_index      │  │  ├ client_sessions │  │  ├ upload_pipeline  │  │  │
-│  │  │  ├ quota_manager   │  │  ├ auth_handler    │  │  └ download_pipeline│  │  │
-│  │  │  └ path_validator  │  │  └ request_router  │  │                     │  │  │
-│  │  └─────────────────────┘  └─────────────────────┘  └─────────────────────┘  │  │
-│  └─────────────────────────────────────────────────────────────────────────────┘  │
-│                                        ▲                                          │
-├────────────────────────────────────────┼──────────────────────────────────────────┤
-│                               NETWORK LAYER                                        │
-│                                        │                                          │
-│                    ┌───────────────────┼───────────────────┐                      │
-│                    │                   │                   │                      │
-│                    ▼                   ▼                   ▼                      │
-├────────────────────────────────────────────────────────────────────────────────────┤
-│                                 CLIENT LAYER                                       │
-│                                                                                    │
-│  ┌────────────────────┐  ┌────────────────────┐  ┌────────────────────┐          │
-│  │   Client A         │  │   Client B         │  │   Client C         │          │
-│  │   (upload)         │  │   (download)       │  │   (list_files)     │          │
-│  └────────────────────┘  └────────────────────┘  └────────────────────┘          │
-│                                                                                    │
-│  ┌─────────────────────────────────────────────────────────────────────────────┐  │
-│  │                          file_transfer_client                                │  │
-│  │                                                                              │  │
-│  │  ┌─────────────────────┐  ┌─────────────────────┐  ┌─────────────────────┐  │  │
-│  │  │  connection_handler │  │  client_pipeline    │  │auto_reconnect_handler│ │  │
-│  │  │                     │  │                     │  │                     │  │  │
-│  │  │  ├ server_endpoint │  │  ├ upload_pipeline  │  │  ├ retry_policy    │  │  │
-│  │  │  └ session_state   │  │  └ download_pipeline│  │  └ backoff_calc    │  │  │
-│  │  └─────────────────────┘  └─────────────────────┘  └─────────────────────┘  │  │
-│  └─────────────────────────────────────────────────────────────────────────────┘  │
-│                                                                                    │
-├────────────────────────────────────────────────────────────────────────────────────┤
-│                              INFRASTRUCTURE LAYER                                  │
-│                                                                                    │
-│  ┌────────────┐  ┌────────────┐  ┌────────────┐  ┌────────────┐                  │
-│  │common_system│  │thread_system│ │network_system│ │container_  │                  │
-│  │            │  │            │  │            │  │   system   │                  │
-│  │ Result<T>  │  │typed_thread │  │   socket   │  │  bounded   │                  │
-│  │ error      │  │   _pool    │  │   buffer   │  │   queue    │                  │
-│  │ time       │  │ job_queue  │  │ TLS 1.3    │  │            │                  │
-│  └────────────┘  └────────────┘  └────────────┘  └────────────┘                  │
-│                                                                                    │
-└────────────────────────────────────────────────────────────────────────────────────┘
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/high-level-architecture-dark.svg">
+  <img src="assets/diagrams/high-level-architecture.svg" alt="file_trans_system High-Level Architecture">
+</picture>
+
+### Ecosystem Topology
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/ecosystem-self-dark.svg">
+  <img src="assets/diagrams/ecosystem-self.svg" alt="kcenon ecosystem topology highlighting file_trans_system">
+</picture>
 
 ---
 
@@ -164,7 +131,7 @@ The **Infrastructure Layer** provides foundational utilities from the kcenon eco
 | System | Components Used |
 |--------|----------------|
 | common_system | `Result<T>`, error codes, time utilities |
-| thread_system | `typed_thread_pool<pipeline_stage>` for parallel processing |
+| thread_system | `kcenon::thread::thread_pool` (4..16 workers) for parallel pipeline execution |
 | network_system | TCP/TLS transport, socket management, buffers |
 | container_system | `bounded_queue<T>` for backpressure |
 
@@ -174,79 +141,12 @@ The **Infrastructure Layer** provides foundational utilities from the kcenon eco
 
 ### Server Component Diagram
 
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│                              file_transfer_server                                     │
-│                                                                                       │
-│  Configuration:                       Callbacks:                                      │
-│  ├ storage_directory                 ├ on_upload_request()                           │
-│  ├ max_connections                   ├ on_download_request()                         │
-│  ├ max_file_size                     ├ on_transfer_complete()                        │
-│  ├ storage_quota                     └ on_client_connected()                         │
-│  └ transport_type                                                                     │
-│                                                                                       │
-│  Methods:                                                                             │
-│  ├ start(endpoint)                                                                   │
-│  ├ stop()                                                                            │
-│  ├ get_statistics()                                                                  │
-│  └ list_stored_files()                                                               │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-         │
-         │ contains
-         ▼
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│                              Core Server Components                                   │
-│                                                                                       │
-│  ┌─────────────────────────────────────────────────────────────────────────────┐    │
-│  │                           storage_manager                                    │    │
-│  │                                                                              │    │
-│  │  ├ create_file(filename, size) → Result<path>                               │    │
-│  │  ├ delete_file(filename) → Result<void>                                     │    │
-│  │  ├ get_file_path(filename) → Result<path>                                   │    │
-│  │  ├ list_files(pattern, offset, limit) → Result<vector<file_info>>           │    │
-│  │  ├ validate_filename(filename) → Result<void>                               │    │
-│  │  ├ can_store_file(size) → Result<void>                                      │    │
-│  │  └ get_storage_stats() → storage_statistics                                 │    │
-│  └─────────────────────────────────────────────────────────────────────────────┘    │
-│                                                                                       │
-│  ┌─────────────────────────────────────────────────────────────────────────────┐    │
-│  │                          connection_manager                                  │    │
-│  │                                                                              │    │
-│  │  ├ accept_connection() → Result<client_session>                             │    │
-│  │  ├ close_connection(session_id) → Result<void>                              │    │
-│  │  ├ get_active_connections() → vector<session_info>                          │    │
-│  │  ├ route_request(request) → Result<void>                                    │    │
-│  │  └ broadcast(message) → Result<void>                                        │    │
-│  └─────────────────────────────────────────────────────────────────────────────┘    │
-│                                                                                       │
-│  ┌─────────────────────────────────────────────────────────────────────────────┐    │
-│  │                            server_pipeline                                   │    │
-│  │                                                                              │    │
-│  │  Upload Pipeline (receive from client):                                     │    │
-│  │  ┌─────────┐   ┌─────────┐   ┌─────────┐   ┌─────────┐                     │    │
-│  │  │ Network │──▶│Decompress│──▶│ Assemble│──▶│  Write  │                     │    │
-│  │  │ Receive │   │         │   │         │   │ Storage │                     │    │
-│  │  └─────────┘   └─────────┘   └─────────┘   └─────────┘                     │    │
-│  │                                                                              │    │
-│  │  Download Pipeline (send to client):                                        │    │
-│  │  ┌─────────┐   ┌─────────┐   ┌─────────┐   ┌─────────┐                     │    │
-│  │  │  Read   │──▶│  Chunk  │──▶│ Compress│──▶│ Network │                     │    │
-│  │  │ Storage │   │         │   │         │   │  Send   │                     │    │
-│  │  └─────────┘   └─────────┘   └─────────┘   └─────────┘                     │    │
-│  └─────────────────────────────────────────────────────────────────────────────┘    │
-│                                                                                       │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-         │
-         │ uses
-         ▼
-┌───────────────────┬───────────────────┬───────────────────┬───────────────────┐
-│  chunk_splitter   │ chunk_compressor  │  chunk_assembler  │  tcp_transport    │
-│                   │                   │                   │                   │
-│  split()          │  compress()       │  process_chunk()  │  listen()         │
-│  calculate_       │  decompress()     │  is_complete()    │  accept()         │
-│    metadata()     │  get_statistics() │  finalize()       │  send/receive     │
-└───────────────────┴───────────────────┴───────────────────┴───────────────────┘
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/server-client-components-dark.svg">
+  <img src="assets/diagrams/server-client-components.svg" alt="Server and Client Component Architecture">
+</picture>
+
+The server coordinates `storage_manager` (with `.fts-staging-<id>` atomic staging via `commit_file()`, `stat`-keyed metadata hash caching, and `detail::random_access_file`), `quota_manager`, and `server_pipeline` backed by `kcenon::thread::thread_pool` and `detail::pipeline_admission` (`64` chunks / `64 MiB` global / `32 MiB` per transfer).
 
 ### Storage Manager Details
 
@@ -311,89 +211,9 @@ private:
 
 ## Client Components
 
-### Client Component Diagram
+### Client Component Overview
 
-```
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│                              file_transfer_client                                     │
-│                                                                                       │
-│  Configuration:                       Callbacks:                                      │
-│  ├ compression_mode                  ├ on_progress()                                 │
-│  ├ compression_level                 ├ on_complete()                                 │
-│  ├ chunk_size                        ├ on_error()                                    │
-│  ├ auto_reconnect                    └ on_disconnected()                             │
-│  └ reconnect_policy                                                                  │
-│                                                                                       │
-│  Methods:                                                                             │
-│  ├ connect(endpoint)                                                                 │
-│  ├ disconnect()                                                                      │
-│  ├ upload_file(local_path, remote_name, options)                                    │
-│  ├ download_file(remote_name, local_path, options)                                  │
-│  ├ list_files(options)                                                              │
-│  ├ cancel(transfer_id)                                                              │
-│  ├ pause(transfer_id)                                                               │
-│  └ resume(transfer_id)                                                              │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-         │
-         │ contains
-         ▼
-┌─────────────────────────────────────────────────────────────────────────────────────┐
-│                              Core Client Components                                   │
-│                                                                                       │
-│  ┌─────────────────────────────────────────────────────────────────────────────┐    │
-│  │                          connection_handler                                  │    │
-│  │                                                                              │    │
-│  │  ├ connect(endpoint) → Result<void>                                         │    │
-│  │  ├ disconnect() → void                                                      │    │
-│  │  ├ is_connected() → bool                                                    │    │
-│  │  ├ send_request(request) → Result<response>                                 │    │
-│  │  └ get_session_state() → session_state                                      │    │
-│  └─────────────────────────────────────────────────────────────────────────────┘    │
-│                                                                                       │
-│  ┌─────────────────────────────────────────────────────────────────────────────┐    │
-│  │                       auto_reconnect_handler                                 │    │
-│  │                                                                              │    │
-│  │  ├ enable(policy) → void                                                    │    │
-│  │  ├ disable() → void                                                         │    │
-│  │  ├ on_disconnection() → void   [triggers reconnection]                      │    │
-│  │  ├ get_retry_count() → uint32_t                                             │    │
-│  │  └ reset_retry_count() → void                                               │    │
-│  │                                                                              │    │
-│  │  Reconnect Policy:                                                          │    │
-│  │  ├ initial_delay: 1s                                                        │    │
-│  │  ├ max_delay: 60s                                                           │    │
-│  │  ├ multiplier: 2.0                                                          │    │
-│  │  └ max_attempts: 10                                                         │    │
-│  └─────────────────────────────────────────────────────────────────────────────┘    │
-│                                                                                       │
-│  ┌─────────────────────────────────────────────────────────────────────────────┐    │
-│  │                            client_pipeline                                   │    │
-│  │                                                                              │    │
-│  │  Upload Pipeline (send to server):                                          │    │
-│  │  ┌─────────┐   ┌─────────┐   ┌─────────┐   ┌─────────┐                     │    │
-│  │  │  Read   │──▶│  Chunk  │──▶│ Compress│──▶│ Network │                     │    │
-│  │  │  Local  │   │         │   │         │   │  Send   │                     │    │
-│  │  └─────────┘   └─────────┘   └─────────┘   └─────────┘                     │    │
-│  │                                                                              │    │
-│  │  Download Pipeline (receive from server):                                   │    │
-│  │  ┌─────────┐   ┌─────────┐   ┌─────────┐   ┌─────────┐                     │    │
-│  │  │ Network │──▶│Decompress│──▶│ Assemble│──▶│  Write  │                     │    │
-│  │  │ Receive │   │         │   │         │   │  Local  │                     │    │
-│  │  └─────────┘   └─────────┘   └─────────┘   └─────────┘                     │    │
-│  └─────────────────────────────────────────────────────────────────────────────┘    │
-│                                                                                       │
-└─────────────────────────────────────────────────────────────────────────────────────┘
-         │
-         │ uses
-         ▼
-┌───────────────────┬───────────────────┬───────────────────┬───────────────────┐
-│  chunk_splitter   │ chunk_compressor  │  chunk_assembler  │  tcp_transport    │
-│                   │                   │                   │                   │
-│  split()          │  compress()       │  process_chunk()  │  connect()        │
-│  calculate_       │  decompress()     │  is_complete()    │  send()           │
-│    metadata()     │  get_statistics() │  finalize()       │  receive()        │
-└───────────────────┴───────────────────┴───────────────────┴───────────────────┘
-```
+See the [Server and Client Component Architecture](assets/diagrams/server-client-components.svg) diagram above. `file_transfer_client` coordinates sliding-window pipelining (`pipeline_window` default `16`, range `[1, 64]`, `768 KiB` in-flight wire-byte cap), `reconnect_sequence` exponential backoff, `transfer_handle` lifecycle controls (`pause()`, `resume()`, `cancel()`, `wait_for()`), and persistent `detail::random_access_file` local file I/O.
 
 ### Auto-Reconnect Algorithm
 
@@ -593,41 +413,10 @@ CLIENT SIDE:
 
 ### Transfer State Machine
 
-```
-                                    ┌──────────────┐
-                                    │   pending    │
-                                    └──────┬───────┘
-                                           │
-                                           │ start()
-                                           ▼
-                                    ┌──────────────┐
-                           ┌───────│ initializing │───────┐
-                           │       └──────┬───────┘       │
-                           │              │               │
-                     error │              │ connected     │ error
-                           │              ▼               │
-                           │       ┌──────────────┐       │
-                           │   ┌──▶│ transferring │──┐    │
-                           │   │   └──────┬───────┘  │    │
-                           │   │          │          │    │
-                           │   │ resume   │ complete │    │
-                           │   │          ▼          │    │
-                           │   │   ┌──────────────┐  │    │
-                           │   └───│  verifying   │  │    │
-                           │       └──────┬───────┘  │    │
-                           │              │          │    │
-                           │              │ verified │    │
-                           │              ▼          │    │
-                           │       ┌──────────────┐  │    │
-                           │       │  completed   │  │    │
-                           │       └──────────────┘  │    │
-                           │                         │    │
-                           │    cancel()             │    │
-                           ▼                         ▼    ▼
-                    ┌──────────────┐          ┌──────────────┐
-                    │   failed     │          │  cancelled   │
-                    └──────────────┘          └──────────────┘
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/transfer-state-machine-dark.svg">
+  <img src="assets/diagrams/transfer-state-machine.svg" alt="Transfer Lifecycle State Machine">
+</picture>
 
 ---
 
@@ -739,24 +528,7 @@ std::unique_ptr<storage_manager> storage_;  // One per server instance
 
 ### Thread Pool Architecture
 
-```
-┌─────────────────────────────────────────────────────────────────────────────┐
-│                   typed_thread_pool<pipeline_stage>                          │
-│                                                                              │
-│  Stage: io_read                Stage: compression               Stage: network│
-│  ┌─────────────┐               ┌─────────────┐                 ┌─────────────┐│
-│  │  Worker 0   │               │  Worker 0   │                 │  Worker 0   ││
-│  ├─────────────┤               ├─────────────┤                 ├─────────────┤│
-│  │  Worker 1   │               │  Worker 1   │                 │  Worker 1   ││
-│  └─────────────┘               ├─────────────┤                 └─────────────┘│
-│                                │  Worker 2   │                                │
-│                                ├─────────────┤                                │
-│                                │  Worker 3   │                                │
-│                                └─────────────┘                                │
-│                                                                              │
-│  Job Routing: Jobs are routed to workers based on their stage type          │
-└─────────────────────────────────────────────────────────────────────────────┘
-```
+`server_pipeline` dispatches chunk processing jobs (`decompress_job`, `verify_job`, `write_job`, `read_job`, `compress_job`, `send_job`, derived from `kcenon::thread::job`) onto a shared `kcenon::thread::thread_pool` (4..16 workers) bounded by `detail::pipeline_admission` (`64` chunks, `64 MiB` global, `32 MiB` per transfer). Worker-local `compression_engine` and `EVP_CIPHER_CTX` instances are indexed cleanly without blocking stage-to-stage promise chains (`#207`, `#209`).
 
 ### Server Threading Model
 
