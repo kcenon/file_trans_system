@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-021"
+doc_title: "Public transport selection"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Public transport selection
 
 Both public builders accept `with_transport(transfer_transport_config)`, a value

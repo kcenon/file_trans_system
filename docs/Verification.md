@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-QUAL-006"
+doc_title: "File Transfer System - Software Verification Specification"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "QUAL"
+---
+
 > Historical plan/specification: checkboxes, matrices and targets below are not current execution results.
 > See [implementation status](IMPLEMENTATION_STATUS.md), [executed gates](validation/REGRESSION_GATES.md) and [measurements](validation/PUBLIC_API_BENCHMARKS.md) for the 2026-10-13 audit implementation evidence. The repository remains archived.
 

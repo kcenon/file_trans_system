@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-API-003"
+doc_title: "Public API benchmark — issue #190"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "API"
+---
+
 # Public API benchmark — issue #190
 
 The [2026-10-15 full-profile rerun](#follow-up-measured-results-2026-10-15) passes

@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-019"
+doc_title: "Connection recovery"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Connection recovery
 
 `with_auto_reconnect(enabled, reconnect_policy)` applies after loss of an

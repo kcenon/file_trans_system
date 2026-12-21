@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-API-002"
+doc_title: "API Reference"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "API"
+---
+
 # API Reference
 
 Complete API documentation for the **file_trans_system** library.

@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-008"
+doc_title: "File Transfer System - Software Requirements Specification"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # File Transfer System - Software Requirements Specification
 
 ## Document Information
@@ -170,7 +180,7 @@ The file_trans_system operates as a library component within a larger ecosystem,
 | A-01 | Network connectivity is available between clients and server |
 | A-02 | Server file system has sufficient space for storage |
 | A-03 | LZ4 library version 1.9.0 or higher is available |
-| A-04 | thread_system provides typed_thread_pool functionality |
+| A-04 | thread_system provides `kcenon::thread::thread_pool` functionality |
 | A-05 | network_system supports TCP, TLS 1.3, and QUIC connections |
 
 ---
@@ -1368,7 +1378,7 @@ Total frame overhead: 5 bytes
 | Dependency | Version | Usage | License |
 |------------|---------|-------|---------|
 | common_system | Latest | Result<T>, interfaces | Project |
-| thread_system | Latest | typed_thread_pool | Project |
+| thread_system | Latest | `kcenon::thread::thread_pool` | Project |
 | network_system | Latest | TCP/TLS and QUIC transport | Project |
 | container_system | Latest | Serialization | Project |
 | LZ4 | 1.9.0+ | Compression | BSD |
@@ -1576,7 +1586,7 @@ Following ecosystem conventions, file_trans_system uses error codes **-700 to -7
 | **SHA-256** | 256-bit hash for file integrity |
 | **Transfer Handle** | Opaque identifier for managing a transfer |
 | **Adaptive Compression** | Automatic detection and skipping of incompressible data |
-| **typed_thread_pool** | Thread pool with type-based job routing from thread_system |
+| **thread_pool (`kcenon::thread::thread_pool`)** | Multi-worker thread pool from `thread_system` used by `server_pipeline` |
 
 ---
 

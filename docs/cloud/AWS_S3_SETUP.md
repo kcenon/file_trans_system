@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-009"
+doc_title: "AWS S3 Storage Setup Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # AWS S3 Storage Setup Guide
 
 This guide explains how to configure and use the AWS S3 storage backend in the File Transfer System.
