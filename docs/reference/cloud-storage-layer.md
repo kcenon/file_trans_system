@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-027"
+doc_title: "Cloud Storage Abstraction Layer"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Cloud Storage Abstraction Layer
 
 ## Overview

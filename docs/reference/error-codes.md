@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-034"
+doc_title: "Error Codes Reference"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Error Codes Reference
 
 Complete reference of error codes used in the **file_trans_system** library.

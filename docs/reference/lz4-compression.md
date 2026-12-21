@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-037"
+doc_title: "LZ4 Compression Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # LZ4 Compression Guide
 
 Complete guide to LZ4 compression in the **file_trans_system** library.

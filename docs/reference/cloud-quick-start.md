@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-026"
+doc_title: "Cloud Storage Quick Start Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Cloud Storage Quick Start Guide
 
 This guide helps you get started with cloud storage integration in the File Transfer System.

@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-011"
+doc_title: "Cloud Storage Infrastructure"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Cloud Storage Infrastructure
 
 This document describes the common infrastructure classes used across all cloud storage implementations (S3, GCS, Azure Blob).

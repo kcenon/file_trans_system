@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-031"
+doc_title: "Dependency Requirements Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Dependency Requirements Guide
 
 Mandatory dependency requirements for the **file_trans_system** library.
@@ -74,7 +84,7 @@ The **file_trans_system** is built on top of a modular infrastructure that provi
 |--------|---------|----------|---------------|
 | **common_system** | Base utilities, error handling, types | **Yes** | No |
 | **thread_system** | Thread pool, concurrency, async operations | **Yes** | No |
-| **logger_system** | Structured logging, diagnostics | **Yes** | No |
+| **logger_system** | Structured logging, diagnostics (`KCENON_WITH_LOGGER_SYSTEM`) | **Optional (ON by default)** | No |
 | **container_system** | High-performance containers, buffers | **Yes** | No |
 | **network_system** | TCP/QUIC transport, connection management | **Yes** | No |
 

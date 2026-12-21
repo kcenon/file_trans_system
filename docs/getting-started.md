@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-015"
+doc_title: "Getting Started Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Getting Started Guide
 
 A step-by-step guide to start using **file_trans_system** in your C++20 projects.
@@ -13,7 +23,7 @@ A step-by-step guide to start using **file_trans_system** in your C++20 projects
 2. [Quick Start](#quick-start)
 3. [Server Examples](#server-examples)
 4. [Client Examples](#client-examples)
-5. [Upload & Download](#upload--download)
+5. [Upload and Download](#upload-and-download)
 6. [Error Handling](#error-handling)
 7. [Progress Monitoring](#progress-monitoring)
 8. [Advanced Usage](#advanced-usage)
@@ -39,7 +49,7 @@ file_trans_system is built on the **kcenon ecosystem** libraries:
 | Library | Purpose |
 |---------|---------|
 | common_system | Result<T>, error handling, time utilities |
-| thread_system | `typed_thread_pool` for pipeline parallelism |
+| thread_system | `kcenon::thread::thread_pool` for pipeline parallelism |
 | **network_system** | **TCP/TLS 1.3 and QUIC transport layer** |
 | container_system | Bounded queues for backpressure |
 
@@ -440,7 +450,7 @@ client->upload_file("/local/large_file.dat", "large_file.dat");
 
 ---
 
-## Upload & Download
+## Upload and Download
 
 ### Upload File
 

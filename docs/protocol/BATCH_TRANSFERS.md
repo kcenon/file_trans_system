@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-016"
+doc_title: "Batch scheduling"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Batch scheduling
 
 The public `upload_files` and `download_files` APIs own every input path and its options. A scheduler advances each entry through pending → starting → running → terminal. Starting counts against the concurrency limit; completion events release a slot and wake the scheduler. No transfer ID stands for pending work.

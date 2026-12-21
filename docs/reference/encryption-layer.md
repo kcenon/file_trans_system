@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-032"
+doc_title: "Encryption Abstraction Layer"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Encryption Abstraction Layer
 
 ## Overview
@@ -621,4 +631,4 @@ if (manager->needs_rotation("file-key")) {
 
 - [Transport Layer](transport-layer.md)
 - [API Reference](api-reference.md)
-- [Security Guidelines](security.md)
+- [Encryption Protocol Specification](../protocol/ENCRYPTION.md)

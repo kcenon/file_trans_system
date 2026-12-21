@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-044"
+doc_title: "Sequence Diagrams"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Sequence Diagrams
 
 This document provides detailed sequence diagrams for the key operations in **file_trans_system**.
@@ -530,6 +540,13 @@ This document provides detailed sequence diagrams for the key operations in **fi
 ---
 
 ## Transfer Resume
+
+### Upload and Resume Sequence
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/upload-resume-sequence-dark.svg">
+  <img src="assets/diagrams/upload-resume-sequence.svg" alt="Upload, Auto-Reconnect, and Resume Sequence">
+</picture>
 
 ### Resume After Reconnection
 
