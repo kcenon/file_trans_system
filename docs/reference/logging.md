@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-035"
+doc_title: "Logging System"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Logging System
 
 This document describes the logging system integrated into the File Transfer System.

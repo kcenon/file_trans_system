@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 318" width="1060" height="318" role="img" aria-label="FTS1 Wire Frame and CHUNK_DATA Payload Layout">
+  <title>FTS1 Wire Frame and CHUNK_DATA Payload Layout</title>
+  <defs>
+    <filter id="shadow" x="-4%" y="-4%" width="108%" height="114%">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#0f172a" flood-opacity="0.07"/>
+    </filter>
+    <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0d9488"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#d97706"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#9333ea"/>
+    </marker>
+    <marker id="arrow-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#e11d48"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+  </defs>
+  <rect width="1060" height="318" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="24" y="34" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="16" font-weight="700" fill="#0f172a">FTS1 Wire Frame and CHUNK_DATA Payload Layout</text>
+  <text x="24" y="54" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" fill="#64748b">13-byte framing overhead + 48-byte chunk header with zero-copy decode_frame_view()</text>
+  <g class="dg-pill">
+    <rect x="949.1" y="20" width="86.9" height="20" rx="10" fill="#ffffff" stroke="#14b8a6" stroke-width="1"/>
+    <text x="992.6" y="33.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="600" fill="#115e59" text-anchor="middle">13B Overhead</text>
+  </g>
+  <g class="dg-pill">
+    <rect x="825.7" y="20" width="115.4" height="20" rx="10" fill="#ffffff" stroke="#6366f1" stroke-width="1"/>
+    <text x="883.4" y="33.5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="10" font-weight="600" fill="#3730a3" text-anchor="middle">FTS1 (0x46545331)</text>
+  </g>
+  <line x1="24" y1="66" x2="1036" y2="66" stroke="#e2e8f0" stroke-width="1"/>
+  <g class="dg-card">
+    <rect x="24" y="84" width="167.3" height="62" rx="10" fill="#eef2ff" stroke="#6366f1" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="38" y="105" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#3730a3">Prefix (Magic)</text>
+    <text x="107.6" y="122" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">4B | 0x46545331</text>
+  </g>
+  <g class="dg-card">
+    <rect x="195.3" y="84" width="120.6" height="62" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="209.3" y="105" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#1e40af">Type</text>
+    <text x="255.5" y="122" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">1B | msg_type</text>
+  </g>
+  <g class="dg-card">
+    <rect x="319.8" y="84" width="143.9" height="62" rx="10" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="333.8" y="105" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#115e59">Length</text>
+    <text x="391.8" y="122" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">4B | BE uint32</text>
+  </g>
+  <g class="dg-card">
+    <rect x="467.7" y="84" width="268.5" height="62" rx="10" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="481.7" y="105" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#065f46">Payload</text>
+    <text x="602.0" y="122" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">N B (&lt;= 16 MiB)</text>
+  </g>
+  <g class="dg-card">
+    <rect x="740.2" y="84" width="143.9" height="62" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="754.2" y="105" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#92400e">Checksum</text>
+    <text x="812.1" y="122" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">2B | sum%65536</text>
+  </g>
+  <g class="dg-card">
+    <rect x="888.1" y="84" width="143.9" height="62" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="902.1" y="105" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#92400e">Len Echo</text>
+    <text x="960.0" y="122" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">2B | len&amp;0xFFFF</text>
+  </g>
+  <g class="dg-card">
+    <rect x="24" y="164" width="133.7" height="62" rx="10" fill="#eef2ff" stroke="#6366f1" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="38" y="185" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#3730a3">transfer_id</text>
+    <text x="90.8" y="202" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">16B | UUID</text>
+  </g>
+  <g class="dg-card">
+    <rect x="161.7" y="164" width="119.9" height="62" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="175.7" y="185" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#1e40af">chunk_index</text>
+    <text x="221.6" y="202" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">8B | uint64</text>
+  </g>
+  <g class="dg-card">
+    <rect x="285.6" y="164" width="119.9" height="62" rx="10" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="299.6" y="185" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#1e40af">chunk_offset</text>
+    <text x="345.6" y="202" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">8B | uint64</text>
+  </g>
+  <g class="dg-card">
+    <rect x="409.5" y="164" width="106.1" height="62" rx="10" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="423.5" y="185" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#115e59">orig_size</text>
+    <text x="462.6" y="202" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">4B | uint32</text>
+  </g>
+  <g class="dg-card">
+    <rect x="519.7" y="164" width="106.1" height="62" rx="10" fill="#f0fdfa" stroke="#14b8a6" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="533.7" y="185" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#115e59">comp_size</text>
+    <text x="572.7" y="202" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">4B | uint32</text>
+  </g>
+  <g class="dg-card">
+    <rect x="629.8" y="164" width="106.1" height="62" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="643.8" y="185" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#92400e">CRC32</text>
+    <text x="682.9" y="202" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">4B | uint32</text>
+  </g>
+  <g class="dg-card">
+    <rect x="740.0" y="164" width="99.3" height="62" rx="10" fill="#f8fafc" stroke="#64748b" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="754.0" y="185" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#334155">flags+rsv</text>
+    <text x="789.6" y="202" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">1B + 3B</text>
+  </g>
+  <g class="dg-card">
+    <rect x="843.2" y="164" width="188.8" height="62" rx="10" fill="#ecfdf5" stroke="#10b981" stroke-width="1.5" filter="url(#shadow)"/>
+    <text x="857.2" y="185" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="12" font-weight="700" fill="#065f46">Chunk Body</text>
+    <text x="937.6" y="202" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#1e293b" text-anchor="middle">LZ4 / AES-GCM</text>
+  </g>
+  <g class="dg-note">
+    <rect x="24" y="244" width="1012" height="66" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1" stroke-dasharray="4,3"/>
+    <text x="38" y="262" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#475569">Row 1: FTS1 wire frame (13 bytes fixed overhead: 4B magic &#x27;FTS1&#x27; + 1B type + 4B length + 4B postfix checksum/length_echo).</text>
+    <text x="38" y="278" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#475569">Row 2: CHUNK_DATA (0x20) 48-byte header + compressed or encrypted payload (AES-256-GCM prepends 12B IV and 16B tag).</text>
+    <text x="38" y="294" font-family="'JetBrains Mono', 'SF Mono', Consolas, Menlo, monospace" font-size="10.5" fill="#475569">protocol_codec::decode_frame_view() (#209) validates framing into pre-reserved codec buffers without payload copies.</text>
+  </g>
+</svg>

@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-013"
+doc_title: "Google Cloud Storage Setup Guide"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Google Cloud Storage Setup Guide
 
 This guide explains how to configure and use the Google Cloud Storage (GCS) backend in the File Transfer System.

@@ -1,20 +1,35 @@
+---
+doc_id: "FTS-INTR-001"
+doc_title: "Ecosystem Integration"
+doc_version: "1.1.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "INTR"
+---
+
 # Ecosystem Integration
 
 ## Position in kcenon Ecosystem
 
 - **Tier:** 5 (Domain Services & Messaging)
 - **Lifecycle Status:** `active`
-- **Role:** Chunk-based streaming file transfer library with client-server architecture, adaptive LZ4 compression, AES-256-GCM encryption, durable resume checkpoints, and multi-stage pipeline processing.
+- **Role:** Chunk-based streaming file transfer library with client-server architecture, sliding-window pipelining, adaptive LZ4 compression, AES-256-GCM encryption, durable resume checkpoints, and S3/GCS/Azure cloud storage adapters.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/diagrams/ecosystem-self-dark.svg">
+  <img src="assets/diagrams/ecosystem-self.svg" alt="kcenon ecosystem topology highlighting file_trans_system">
+</picture>
 
 ## Dependencies
 
 | System | Requirement | Purpose |
 |--------|-------------|---------|
 | [common_system](https://github.com/kcenon/common_system) | Required | `Result<T>`, error handling, and shared foundation interfaces |
-| [thread_system](https://github.com/kcenon/thread_system) | Required | `typed_thread_pool<pipeline_stage>` for parallel pipeline execution |
+| [thread_system](https://github.com/kcenon/thread_system) | Required | `kcenon::thread::thread_pool` for parallel pipeline execution |
 | [container_system](https://github.com/kcenon/container_system) | Required | Type-safe containers and bounded queues for backpressure |
-| [network_system](https://github.com/kcenon/network_system) | Required | Zero-Asio TCP/TLS transport layer |
-| [logger_system](https://github.com/kcenon/logger_system) | Optional (default ON, `KCENON_WITH_LOGGER_SYSTEM`) | Structured async logging |
+| [network_system](https://github.com/kcenon/network_system) | Required | Zero-Asio TCP/TLS transport layer (`6cfb13a4`, OpenSSL >= 3.5) |
+| [logger_system](https://github.com/kcenon/logger_system) | Optional (ON by default, `KCENON_WITH_LOGGER_SYSTEM`) | Structured async logging |
 
 ## Dependent Systems
 

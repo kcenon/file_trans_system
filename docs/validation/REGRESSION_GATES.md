@@ -1,11 +1,22 @@
+---
+doc_id: "FTS-QUAL-007"
+doc_title: "Regression gates — issue #189"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "QUAL"
+---
+
 # Regression gates — issue #189
 
-The tables below preserve the 2026-10-13 evidence. Current follow-up results,
-including fully instrumented sanitizer dependencies and new cloud/adapter
-regressions, are in the [2026-10-15 report](FOLLOWUP_176_190.md) and the
-[latest policy/cache/HTTP continuation](CONTINUATION_176_190.md). The former
-unresolved errno pattern now has a [standalone reproducer](TSAN_ERRNO_REPRODUCER.md);
-the full unsuppressed TSAN outcome is reported separately.
+The tables below preserve the historical 2026-10-13 evidence. Archived follow-up results
+are in the [archived 2026-10-15 report](../archive/validation/FOLLOWUP_176_190.md) and
+[archived continuation](../archive/validation/CONTINUATION_176_190.md), and the former
+Darwin `errno` pattern is recorded in [the archived reproducer](../archive/validation/TSAN_ERRNO_REPRODUCER.md).
+On upgraded Tier 0–4 dependencies (`#207–#209`, `aa8d053`), macOS Debug TSan now passes with
+0 warnings across unit (`1110/1110`), integration (`171/171`), `ProcessRestartResume`,
+and repeated concurrent stress runs — see [../performance/BASELINE.md](../performance/BASELINE.md).
 
 The audit baseline is 0608737c65ca2a270d9b27e1dcacbf43aff8168d. Results below
 were executed locally on macOS arm64 with Apple Clang 21 on 2026-10-13.

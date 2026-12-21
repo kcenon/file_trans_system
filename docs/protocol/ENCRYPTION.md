@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-017"
+doc_title: "FTS1 encrypted transfers"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # FTS1 encrypted transfers
 
 Client builders accept `with_encryption_key()` (exactly 32 bytes) or

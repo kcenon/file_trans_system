@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-004"
+doc_title: "File Transfer System - Product Requirements Document"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 > Historical plan/specification: checkboxes, matrices and targets below are not current execution results.
 > See [implementation status](IMPLEMENTATION_STATUS.md), [executed gates](validation/REGRESSION_GATES.md) and [measurements](validation/PUBLIC_API_BENCHMARKS.md) for the 2026-10-13 audit implementation evidence. The repository remains archived.
 
@@ -225,7 +235,7 @@ The **file_trans_system** is a high-performance, production-ready C++20 file tra
 
 ### 3.3 Pipeline Architecture
 
-The file transfer system uses a **typed_thread_pool-based pipeline architecture** from thread_system to maximize throughput through parallel processing of different pipeline stages.
+The file transfer system uses a **`kcenon::thread::thread_pool`-based pipeline architecture** (`4..16` workers with `detail::pipeline_admission`) from `thread_system` to maximize throughput through parallel processing of pipeline stages.
 
 #### 3.3.1 Client Upload Pipeline
 
@@ -240,7 +250,7 @@ The file transfer system uses a **typed_thread_pool-based pipeline architecture*
 │        │                   │                   │                   │        │
 │        ▼                   ▼                   ▼                   ▼        │
 │  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                    typed_thread_pool<pipeline_stage>                  │  │
+│  │                 kcenon::thread::thread_pool (4..16)                  │  │
 │  │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐              │  │
 │  │  │  IO (2)  │  │ Chunk(2) │  │Compress(4)│ │Network(2)│              │  │
 │  │  └──────────┘  └──────────┘  └──────────┘  └──────────┘              │  │
@@ -267,7 +277,7 @@ The file transfer system uses a **typed_thread_pool-based pipeline architecture*
 │        │                   │                   │                   │        │
 │        ▼                   ▼                   ▼                   ▼        │
 │  ┌──────────────────────────────────────────────────────────────────────┐  │
-│  │                    typed_thread_pool<pipeline_stage>                  │  │
+│  │                 kcenon::thread::thread_pool (4..16)                  │  │
 │  │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐              │  │
 │  │  │Network(2)│  │Decomp(4) │  │ Chunk(2) │  │  IO (2)  │              │  │
 │  │  └──────────┘  └──────────┘  └──────────┘  └──────────┘              │  │
@@ -286,7 +296,7 @@ The file transfer system uses a **typed_thread_pool-based pipeline architecture*
 ```cpp
 namespace kcenon::file_transfer {
 
-// Pipeline stage types for typed_thread_pool
+// Pipeline stage types executed via kcenon::thread::thread_pool
 enum class pipeline_stage : uint8_t {
     io_read,        // File read operations (I/O bound)
     chunk_process,  // Chunk assembly/disassembly (CPU light)
@@ -892,7 +902,7 @@ file_trans_system/
 ├── README.md
 ├── docs/
 │   ├── PRD.md
-│   ├── PRD_KR.md
+│   ├── PRD.kr.md
 │   ├── SRS.md
 │   ├── SDS.md
 │   └── reference/
@@ -1038,10 +1048,10 @@ file_trans_system/
 ## Appendix B: References
 
 ### Internal Documentation
-- [common_system Documentation](../../../common_system/README.md)
-- [thread_system Documentation](../../../thread_system/README.md)
-- [network_system Documentation](../../../network_system/README.md)
-- [container_system Documentation](../../../container_system/README.md)
+- [common_system Documentation](https://github.com/kcenon/common_system/blob/main/README.md)
+- [thread_system Documentation](https://github.com/kcenon/thread_system/blob/main/README.md)
+- [network_system Documentation](https://github.com/kcenon/network_system/blob/main/README.md)
+- [container_system Documentation](https://github.com/kcenon/container_system/blob/main/README.md)
 
 ### External References
 - [LZ4 Official Repository](https://github.com/lz4/lz4)

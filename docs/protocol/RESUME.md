@@ -1,3 +1,13 @@
+---
+doc_id: "FTS-GUID-020"
+doc_title: "Durable transfer recovery"
+doc_version: "1.0.0"
+doc_date: "2026-12-21"
+doc_status: "Released"
+project: "file_trans_system"
+category: "GUID"
+---
+
 # Durable transfer recovery
 
 Issue #186 connects the public upload/download APIs to durable checkpoints on both endpoints. Enable it explicitly; ordinary transfers keep their previous wire format and cleanup behavior.
