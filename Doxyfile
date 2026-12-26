@@ -1,7 +1,7 @@
 # Doxyfile for file_trans_system
 
 PROJECT_NAME           = "File Transfer System"
-PROJECT_NUMBER         = "0.2.0.0"
+PROJECT_NUMBER         = "2.0.0-beta.1"
 PROJECT_BRIEF          = "High-performance C++20 client-server file transfer library"
 OUTPUT_DIRECTORY       = documents
 CREATE_SUBDIRS         = NO

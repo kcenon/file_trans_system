@@ -7,8 +7,12 @@ cmake_minimum_required(VERSION 3.20)
 # Built on kcenon ecosystem
 ##################################################
 
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" PROJECT_VERSION_RAW)
+string(STRIP "${PROJECT_VERSION_RAW}" PROJECT_VERSION_RAW)
+string(REGEX REPLACE "[-+].*$" "" PROJECT_VERSION_CORE "${PROJECT_VERSION_RAW}")
+
 project(FileTransSystem
-    VERSION 0.2.0.0
+    VERSION ${PROJECT_VERSION_CORE}
     DESCRIPTION "High-Performance File Transfer System"
     LANGUAGES CXX
 )

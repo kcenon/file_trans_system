@@ -15,11 +15,11 @@ protected:
 };
 
 TEST_F(VersionTest, MajorVersionIsCorrect) {
-    EXPECT_EQ(version::major, 0);
+    EXPECT_EQ(version::major, 2);
 }
 
 TEST_F(VersionTest, MinorVersionIsCorrect) {
-    EXPECT_EQ(version::minor, 2);
+    EXPECT_EQ(version::minor, 0);
 }
 
 TEST_F(VersionTest, PatchVersionIsCorrect) {
@@ -27,7 +27,7 @@ TEST_F(VersionTest, PatchVersionIsCorrect) {
 }
 
 TEST_F(VersionTest, VersionStringIsCorrect) {
-    EXPECT_EQ(version::to_string(), "0.2.0");
+    EXPECT_EQ(version::to_string(), "2.0.0");
 }
 
 TEST_F(VersionTest, VersionStringFormat) {
