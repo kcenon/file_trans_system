@@ -1,6 +1,6 @@
 # file_trans_system
 
-**Status: active** | **Source version:** 0.2.0.0 (no tagged release published yet)
+**Status: active** | **Source version:** 2.0.0-beta.1 (no tagged release published yet)
 
 [![CI](https://github.com/kcenon/file_trans_system/actions/workflows/ci.yml/badge.svg)](https://github.com/kcenon/file_trans_system/actions/workflows/ci.yml)
 [![Coverage](https://github.com/kcenon/file_trans_system/actions/workflows/coverage.yml/badge.svg)](https://github.com/kcenon/file_trans_system/actions/workflows/coverage.yml)

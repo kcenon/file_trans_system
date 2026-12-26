@@ -9,6 +9,12 @@ Licensed under the [BSD-3-Clause](LICENSE) license.
 
 ## [Unreleased]
 
+## [2.0.0-beta.1] - 2026-12-26
+
+### Changed
+
+- Align `file_trans_system` with the unified ecosystem `2.0.0` baseline: add root `VERSION` (`2.0.0-beta.1`) as SSOT read by `CMakeLists.txt`, update `kcenon::file_transfer::version` (`2.0.0`), `Doxyfile`, documentation, and add `.github/workflows/release.yml` pinned to `common_system@ddd690782e53f5a30f47fb80aa7818c6630547cd`.
+
 ### Added
 
 - Sliding-window pipelining and parallel server execution (`pipeline_window` default `16`, range `[1, 64]`, `768 KiB` per-connection in-flight wire-byte cap, multi-worker `kcenon::thread::thread_pool`) ([#207](https://github.com/kcenon/file_trans_system/issues/207))
