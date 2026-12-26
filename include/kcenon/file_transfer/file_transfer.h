@@ -51,8 +51,8 @@ namespace kcenon::file_transfer {
  * @brief Library version information
  */
 struct version {
-    static constexpr int major = 0;
-    static constexpr int minor = 2;
+    static constexpr int major = 2;
+    static constexpr int minor = 0;
     static constexpr int patch = 0;
 
     /**
