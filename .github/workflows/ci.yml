@@ -13,7 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         # The cancellation API requires libc++ with C++20 stop_token support.
-        os: [ubuntu-24.04, macos-26]
+        # macOS arm64 regressions run via local-macos.yml and scripts/ci/macos-arm64.yml.
+        os: [ubuntu-24.04]
         encryption: ['ON', 'OFF']
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
