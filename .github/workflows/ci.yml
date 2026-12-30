@@ -74,7 +74,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: /opt/openssl-3.5
-          key: openssl-3.5.0-linux-x64-v2
+          key: openssl-3.5.0-linux-x64-v3
       - name: Build OpenSSL 3.5.0
         if: steps.cache-openssl.outputs.cache-hit != 'true'
         run: |
@@ -84,7 +84,7 @@ jobs:
           cd /tmp/openssl-3.5.0
           ./Configure --prefix=/opt/openssl-3.5 --libdir=lib no-tests
           make -j"$(nproc)"
-          sudo make install_sw
+          sudo make install_sw install_ssldirs
       - name: Bootstrap dependencies with OpenSSL 3.5+ QUIC enabled
         env:
           CC: clang-18
@@ -97,6 +97,7 @@ jobs:
           LD_LIBRARY_PATH: /opt/openssl-3.5/lib
         run: |
           /opt/openssl-3.5/bin/openssl version
+          test -f /opt/openssl-3.5/ssl/openssl.cnf
           python3 tools/ci_build.py --build build-quic --dependency-build build-quic --quic --openssl-root /opt/openssl-3.5
       - name: Run full unit, QUIC, TCP, and process recovery suites
         env:
