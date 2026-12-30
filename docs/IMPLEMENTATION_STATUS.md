@@ -33,7 +33,7 @@ phase. No whole phase is marked complete.
 | 4. Compression and resume | FR-09/11/14/15 | Validated (scoped): plain/encrypted process crash recovery, worker-local LZ4 and streaming SHA-256 [#183, #186, #208–#209](protocol/RESUME.md) | Subsecond recovery only measured on a small loopback fixture; large-prefix validation remains linear |
 | 5. Advanced features | FR-04/06/10/12/13/16/18 | Validated (scoped): batch, progress, interruptible throttling, quotas and admission [#187–#188, #209](protocol/BATCH_TRANSFERS.md) | "Without degradation" and bandwidth-limiter tolerance need qualification; concurrent client runs pass locally [#190](validation/PUBLIC_API_BENCHMARKS.md) |
 | 6. Integration and polish | PRD §10, NFR-01–10/22 | Validated (scoped): public monitoring/quota, logger v1.0.0, cloud/hybrid persistence, compiled examples [#189–#191](validation/REGRESSION_GATES.md) | CI line coverage gate passes; macOS Debug TSan passes with zero warnings across unit, integration, and stress suites; leak freedom, Windows, live cloud endpoints, and dedicated LAN remain unverified |
-| 7. QUIC (optional) | PRD §9 phase 7, NFR-16 | Component: public transport selection and repaired QUIC timeout cleanup [#184](protocol/TRANSPORTS.md) | QUIC handshake/key installation and certificate/UDP routing remain blocked in pinned dependency; 0-RTT/migration unvalidated |
+| 7. QUIC (optional) | PRD §9 phase 7, NFR-16 | Validated (scoped): parameterized TCP/QUIC public API routing via `quic_facade` with `tls_strict`, cert/SNI/ALPN rejection, cancellation, and shutdown [#184](protocol/TRANSPORTS.md) | Optional runtime feature (`FILE_TRANS_ENABLE_QUIC=OFF` by default; requires OpenSSL 3.5+); 0-RTT early data and connection migration remain separately qualified |
 <!-- roadmap:end -->
 
 The generated README tables use the same statuses, requirements and evidence.
@@ -70,21 +70,24 @@ The generated README tables use the same statuses, requirements and evidence.
   reproducer preserved in
   [archive/validation/TSAN_ERRNO_REPRODUCER.md](archive/validation/TSAN_ERRNO_REPRODUCER.md)).
   ASan + UBSan (`detect_leaks=0`) and Release (`ENCRYPTION=ON/OFF`) suites also
-  passed cleanly. Leak freedom, Windows, live cloud endpoints (AWS/GCS/Azure),
-  QUIC handshake/routing, and dedicated LAN remain unverified.
+  passed cleanly. When enabled with `-DFILE_TRANS_ENABLE_QUIC=ON` (OpenSSL 3.5+),
+  public QUIC routing via `quic_facade` passes parameterized upload/list/download
+  byte-parity, TLS/SNI/ALPN rejection, connect cancellation, and clean shutdown
+  checks. Leak freedom, Windows, live cloud endpoints (AWS/GCS/Azure), QUIC 0-RTT
+  / migration, and dedicated LAN remain unverified.
 - [Quick Start sources](../examples/quick_start_client.cpp) compile with the
   public headers. Both READMEs are generated from these sources and this roadmap;
   CI checks synchronization, builds examples and executes a verified round trip.
 
 ## Scope of issues #175–#191 and #207–#209
 
-Issues #175–#183 and #185–#188 established scoped local validation; historical
+Issues #175–#188 established scoped local validation; historical
 point-in-time reports are archived at
 [archive/validation/ISSUES_175_191.md](archive/validation/ISSUES_175_191.md),
 [archive/validation/FOLLOWUP_176_190.md](archive/validation/FOLLOWUP_176_190.md),
 and
 [archive/validation/CONTINUATION_176_190.md](archive/validation/CONTINUATION_176_190.md).
-#184 retains a QUIC dependency blocker. #189 supplies regression and quality
+#184 enables selectable public TCP/QUIC routing over OpenSSL 3.5+ `quic_facade` when built with `-DFILE_TRANS_ENABLE_QUIC=ON`. #189 supplies regression and quality
 gates, and #190 supplies reproducible benchmarks. Issues #207–#209 added
 sliding-window pipelining (`pipeline_window` default 16 `[1..64]`, `768 KiB`
 wire cap, `kcenon::thread::thread_pool` workers), persistent
