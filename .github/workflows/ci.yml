@@ -94,7 +94,10 @@ jobs:
         env:
           CC: clang-18
           CXX: clang++-18
-        run: python3 tools/ci_build.py --build build-quic --dependency-build build-quic --quic --openssl-root /opt/openssl-3.5
+          LD_LIBRARY_PATH: /opt/openssl-3.5/lib
+        run: |
+          /opt/openssl-3.5/bin/openssl version
+          python3 tools/ci_build.py --build build-quic --dependency-build build-quic --quic --openssl-root /opt/openssl-3.5
       - name: Run full unit, QUIC, TCP, and process recovery suites
         env:
           LD_LIBRARY_PATH: /opt/openssl-3.5/lib
