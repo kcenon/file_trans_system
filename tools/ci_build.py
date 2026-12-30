@@ -11,28 +11,51 @@ parser.add_argument("--sanitizer", choices=("", "ASAN", "TSAN", "UBSAN"), defaul
 parser.add_argument("--coverage", action="store_true")
 parser.add_argument("--examples", action="store_true")
 parser.add_argument("--encryption", choices=("ON", "OFF"), default="ON")
+parser.add_argument("--quic", action="store_true")
 parser.add_argument("--dependency-build")
+parser.add_argument("--workspace", type=Path, default=None)
+parser.add_argument("--openssl-root", type=Path, default=None)
 args = parser.parse_args()
 repo = Path(__file__).resolve().parents[1]
+workspace = (args.workspace or repo.parent).resolve()
+openssl_root = args.openssl_root or (Path(os.environ["OPENSSL_ROOT_DIR"]) if os.environ.get("OPENSSL_ROOT_DIR") else None)
 dependency_build = args.dependency_build or ("build-instrumented" if args.sanitizer else "build")
-network_prefix = repo.parent / "network_system" / dependency_build / "install"
+network_prefix = workspace / "network_system" / dependency_build / "install"
 flags = ["-DCMAKE_BUILD_TYPE=Debug", "-DFILE_TRANS_BUILD_TESTS=ON",
          "-DFILE_TRANS_BUILD_INTEGRATION_TESTS=ON", "-DFILE_TRANS_BUILD_EXAMPLES=" + ("ON" if args.examples else "OFF"),
-         "-DFILE_TRANS_ENABLE_QUIC=OFF", "-DFILE_TRANS_ENABLE_LZ4=ON",
+         "-DFILE_TRANS_ENABLE_QUIC=" + ("ON" if args.quic else "OFF"), "-DFILE_TRANS_ENABLE_LZ4=ON",
          "-DFILE_TRANS_ENABLE_ENCRYPTION=" + args.encryption,
          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
+if args.workspace:
+    flags.extend([
+        "-DCOMMON_SYSTEM_INCLUDE_DIR=" + str(workspace / "common_system" / "include"),
+        "-DTHREAD_SYSTEM_INCLUDE_DIR=" + str(workspace / "thread_system" / "include"),
+        "-DCONTAINER_SYSTEM_INCLUDE_DIR=" + str(workspace / "container_system" / "include"),
+        "-DLOGGER_SYSTEM_INCLUDE_DIR=" + str(workspace / "logger_system" / "include"),
+    ])
 for name, variable, libraries in (
     ("thread_system", "THREAD_SYSTEM_LIBRARY", ("lib/libthread_system.a", "lib/libThreadSystem.a")),
     ("logger_system", "LOGGER_SYSTEM_LIBRARY", ("lib/liblogger_system.a", "lib/libLoggerSystem.a")),
 ):
-    resolved = next((repo.parent / name / dependency_build / lib for lib in libraries
-                     if (repo.parent / name / dependency_build / lib).exists()),
-                    repo.parent / name / dependency_build / libraries[0])
+    resolved = next((workspace / name / dependency_build / lib for lib in libraries
+                     if (workspace / name / dependency_build / lib).exists()),
+                    workspace / name / dependency_build / libraries[0])
     flags.append("-D" + variable + "=" + str(resolved))
+prefix_parts = []
 if network_prefix.exists():
-    existing_prefix = os.getenv("CMAKE_PREFIX_PATH", "")
-    prefix_val = f"{network_prefix};{existing_prefix}" if existing_prefix else str(network_prefix)
-    flags.append("-DCMAKE_PREFIX_PATH=" + prefix_val)
+    prefix_parts.append(str(network_prefix))
+if openssl_root:
+    resolved_ssl = str(openssl_root.resolve())
+    prefix_parts.append(resolved_ssl)
+    flags.append("-DOPENSSL_ROOT_DIR=" + resolved_ssl)
+    ssl_lib = openssl_root.resolve() / "lib"
+    if args.quic and ssl_lib.is_dir():
+        flags.append("-DCMAKE_BUILD_RPATH=" + str(ssl_lib))
+existing_prefix = os.getenv("CMAKE_PREFIX_PATH", "")
+if existing_prefix:
+    prefix_parts.append(existing_prefix)
+if prefix_parts:
+    flags.append("-DCMAKE_PREFIX_PATH=" + ";".join(prefix_parts))
 if args.sanitizer:
     flags.append("-DFILE_TRANS_ENABLE_" + args.sanitizer + "=ON")
 if args.coverage:

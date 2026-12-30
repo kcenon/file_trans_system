@@ -58,3 +58,51 @@ jobs:
         with:
           name: minio-service-results
           path: build/minio-results
+  quic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      OPENSSL_ROOT_DIR: /opt/openssl-3.5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang-18 llvm-18 libssl-dev liblz4-dev libcurl4-openssl-dev
+      - name: Cache OpenSSL 3.5.0
+        id: cache-openssl
+        uses: actions/cache@v6
+        with:
+          path: /opt/openssl-3.5
+          key: openssl-3.5.0-linux-x64-v2
+      - name: Build OpenSSL 3.5.0
+        if: steps.cache-openssl.outputs.cache-hit != 'true'
+        run: |
+          curl -sSL https://github.com/openssl/openssl/releases/download/openssl-3.5.0/openssl-3.5.0.tar.gz -o /tmp/openssl.tar.gz
+          echo "344d0a79f1a9b08029b0744e2cc401a43f9c90acd1044d09a530b4885a8e9fc0  /tmp/openssl.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/openssl.tar.gz -C /tmp
+          cd /tmp/openssl-3.5.0
+          ./Configure --prefix=/opt/openssl-3.5 --libdir=lib no-tests
+          make -j"$(nproc)"
+          sudo make install_sw
+      - name: Bootstrap dependencies with OpenSSL 3.5+ QUIC enabled
+        env:
+          CC: clang-18
+          CXX: clang++-18
+        run: python3 tools/bootstrap_dependencies.py --jobs 4 --build-type Debug --build-directory build-quic --enable-quic --openssl-root /opt/openssl-3.5
+      - name: Build with FILE_TRANS_ENABLE_QUIC=ON
+        env:
+          CC: clang-18
+          CXX: clang++-18
+        run: python3 tools/ci_build.py --build build-quic --dependency-build build-quic --quic --openssl-root /opt/openssl-3.5
+      - name: Run full unit, QUIC, TCP, and process recovery suites
+        env:
+          LD_LIBRARY_PATH: /opt/openssl-3.5/lib
+        run: python3 tools/run_ci_tests.py --build build-quic --artifacts build-quic/test-results
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tests-quic-ubuntu-24.04
+          path: |
+            build-quic/test-results
+            build-quic/resume-results

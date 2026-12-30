@@ -7,6 +7,7 @@ The pinned network client requires the checked-in native socket close patch.
 """
 import argparse
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,9 +26,12 @@ def main():
     parser.add_argument("--build-type", choices=("Debug", "Release"), default="Debug")
     parser.add_argument("--build-directory", default="build", help="Separate dependency build directory name")
     parser.add_argument("--sanitizer", choices=("", "address", "thread", "undefined"), default="")
+    parser.add_argument("--enable-quic", action="store_true", help="Enable TLS/QUIC in network_system (requires OpenSSL 3.5+)")
+    parser.add_argument("--openssl-root", type=Path, default=None, help="Optional OpenSSL 3.5+ root directory")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("--jobs must be positive")
+    openssl_root = args.openssl_root or (Path(os.environ["OPENSSL_ROOT_DIR"]) if os.environ.get("OPENSSL_ROOT_DIR") else None)
     workspace = args.workspace.resolve()
     workspace.mkdir(parents=True, exist_ok=True)
     revisions = json.loads((repo / "cmake/dependency-revisions.json").read_text())
@@ -62,7 +66,13 @@ def main():
             "-DCOMMON_BUILD_INTEGRATION_TESTS=OFF",
             "-DCOMMON_BUILD_EXAMPLES=OFF",
         ],
-        "network_system": ["-DKCENON_NETWORK_ENABLE_TLS=OFF", "-DKCENON_NETWORK_STRICT_DEPS=OFF", "-DKCENON_NETWORK_BUILD_TESTS=OFF", "-DKCENON_NETWORK_BUILD_EXAMPLES=OFF", "-DKCENON_NETWORK_BUILD_BENCHMARKS=OFF"],
+        "network_system": [
+            "-DKCENON_NETWORK_ENABLE_TLS=" + ("ON" if args.enable_quic else "OFF"),
+            "-DKCENON_NETWORK_STRICT_DEPS=OFF",
+            "-DKCENON_NETWORK_BUILD_TESTS=OFF",
+            "-DKCENON_NETWORK_BUILD_EXAMPLES=OFF",
+            "-DKCENON_NETWORK_BUILD_BENCHMARKS=OFF",
+        ],
     }
     for name, flags in definitions.items():
         source = workspace / name
@@ -80,6 +90,10 @@ def main():
         if name == "network_system":
             # Ensure network_system compiles with the same common_system Result<T> ABI as file_trans_system.
             cxx_flags.append(f"-I{workspace / 'common_system' / 'include'}")
+            if args.enable_quic and openssl_root:
+                resolved_ssl = str(openssl_root.resolve())
+                extra.append("-DOPENSSL_ROOT_DIR=" + resolved_ssl)
+                extra.append("-DCMAKE_PREFIX_PATH=" + resolved_ssl)
         if cxx_flags:
             extra.append("-DCMAKE_CXX_FLAGS=" + " ".join(cxx_flags))
         if c_flags:

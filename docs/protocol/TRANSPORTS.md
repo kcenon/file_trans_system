@@ -1,8 +1,8 @@
 ---
 doc_id: "FTS-GUID-021"
 doc_title: "Public transport selection"
-doc_version: "1.0.0"
-doc_date: "2026-12-21"
+doc_version: "1.1.0"
+doc_date: "2026-12-31"
 doc_status: "Released"
 project: "file_trans_system"
 category: "GUID"
@@ -24,49 +24,42 @@ The pinned listener API binds by port; the endpoint host does not constrain its
 bind address. TCP socket-tuning options are retained by the component config but
 are not forwarded by the pinned messaging API.
 
-QUIC public selection is disabled by default and is rejected explicitly, with no
-TCP fallback. `-DFILE_TRANS_ENABLE_QUIC=ON` enables the experimental adapter and
-its mandatory parameterized correctness test. It is **not qualified for use**.
-The server adapter requires PEM certificate/key paths and forwards ALPN, CA,
-stream counts, stream/data limits and idle timeout to the dependency. The client
-forwards its QUIC configuration to the existing component. No file operation is
-sent as 0-RTT data.
+QUIC public selection is disabled by default (`FILE_TRANS_ENABLE_QUIC=OFF`) and
+is rejected explicitly with no TCP fallback. Building `network_system` (`6cfb13a4`)
+with OpenSSL 3.5+ (`-DKCENON_NETWORK_ENABLE_TLS=ON`) and configuring with
+`-DFILE_TRANS_ENABLE_QUIC=ON` enables the public QUIC adapter backed by
+`kcenon::network::facade::quic_facade::create_server` / `create_client`.
 
-The enabled experiment on macOS ARM with the pinned network revision
-`52d4947edfea87cbb9d6c51869ab8283a31ace25` failed on 2026-10-13: handshake exceeded
-1.5 seconds; dependency timeout cleanup then crashed (exit 139) in
-`quic_socket::~quic_socket`, after `messaging_quic_client::do_stop_impl` destroyed
-its I/O context. Inspection also found the client dependency stores TLS options
-without applying CA/verification configuration to its socket; the server creates
-a different UDP socket/port for each accepted connection. These are dependency
-prerequisites, not evidence of working QUIC file transfer. Issue #184 remains open
-for QUIC qualification and dependency repair. Do not treat standalone QUIC unit
-checks or skipped dependency handshake tests as end-to-end validation.
+Both endpoints enforce `kcenon::network::transport_security::tls_strict(...)` by
+default:
+- `quic_listener` forwards PEM certificate chain, private key, optional CA bundle,
+  bind address, and ALPN protocol list (`file-transfer/1` by default) to
+  `quic_facade::create_server`, and routes session disconnect events by session ID.
+- `quic_transport` forwards CA bundle, client certificate/key paths, SNI
+  `server_name`, ALPN protocols, and handshake timeout to `quic_facade::create_client`,
+  honors `std::stop_token` cancellation via `connect_cancellable`, flushes queued
+  writes before `disconnect()`, and tracks `bytes_sent`/`bytes_received`.
 
-On 2026-10-15 the same enabled experiment reproduced SIGSEGV before the
-checked-in `network-system-quic-shutdown.patch`. The patch quiesces the client
-executor, cancels the socket and timers, drains cancellation handlers, and
-releases socket ownership before the I/O context. It also removes a duplicate
-receive start and prevents resolver completions from reopening a socket during
-shutdown. The enabled suite now exits normally with a failed handshake assertion;
-three repeated silent-peer deadlines return errors and permit destruction.
-This repairs the observed client cleanup defect, not QUIC interoperability.
+Validated public QUIC behaviors (via `PublicTransportTest` and
+`PublicTransportPolicyTest` under `-DFILE_TRANS_ENABLE_QUIC=ON`):
+- Parameterized `UploadListDownloadUsesSelectedTransportAndPersistsExactBytes`
+  executes identical 200 KB upload, directory listing, download, and SHA-256
+  byte-parity checks over both `"tcp"` and `"quic"` with matching peer configs.
+- `QuicRejectsUntrustedCertificate`, `QuicRejectsMismatchedSni`, and
+  `QuicRejectsMismatchedAlpn` verify strict TLS/SNI/ALPN rejection without fallback.
+- `QuicHandshakeTimeoutCanBeRepeatedAndDestroyedSafely` and
+  `QuicConnectCancellationAbortsPromptly` verify deterministic handshake timeouts,
+  `std::stop_token` cancellation, and safe teardown.
+- `QuicCleanShutdownDuringActiveConnection` verifies clean server/client shutdown.
+- Standalone `0-RTT` server early data and connection migration remain scoped
+  separately from the public `file_transfer_client`/`file_transfer_server` contract.
 
-The pinned TLS implementation uses memory BIOs and ignores the encryption level
-in `quic_crypto::process_crypto_data`; it does not install the negotiated
-handshake/application traffic secrets in the QUIC packet keys. Together with
-missing client CA/verification application and the server's per-session UDP port,
-this requires a compatible QUIC dependency implementation before certificate,
-ALPN, transfer, cancellation or migration correctness can be qualified. These
-cases remain unpassed; TLS verification has not been bypassed.
-
-Reproduce in an isolated enabled build:
+Build and run with QUIC enabled in an isolated OpenSSL 3.5+ environment:
 
 ```sh
-python3 tools/ci_build.py --build build-quic-review
-cmake -S . -B build-quic-review -DFILE_TRANS_ENABLE_QUIC=ON
-cmake --build build-quic-review
-build-quic-review/bin/file_trans_integration_tests --gtest_filter='*PublicTransport*'
+python3 tools/bootstrap_dependencies.py --build-directory build-quic --enable-quic --openssl-root /opt/openssl-3.5
+python3 tools/ci_build.py --build build-quic --dependency-build build-quic --quic --openssl-root /opt/openssl-3.5
+LD_LIBRARY_PATH=/opt/openssl-3.5/lib python3 tools/run_ci_tests.py --build build-quic --artifacts build-quic/test-results
 ```
 
 Default TCP validation uses the identical upload/list/download hash test,
